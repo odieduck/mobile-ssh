@@ -39,6 +39,8 @@ targets:
         NSLocalNetworkUsageDescription: "MobileSSH needs local network access to connect to SSH servers on your local network."
         CFBundleName: MobileSSH
         CFBundleDisplayName: MobileSSH
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -54,6 +56,8 @@ targets:
         SWIFT_VERSION: "5.9"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "5DP8Q774P4"
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "7"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 schemes:
