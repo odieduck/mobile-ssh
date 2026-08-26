@@ -2,11 +2,11 @@ import UIKit
 
 // MARK: - Shared color constants (explicit, non-adaptive — avoids trait-env issues in UIInputView)
 
-private let kToolbarBg  = UIColor(white: 0.12, alpha: 1)
-private let kKeyBg      = UIColor(white: 0.27, alpha: 1)
-private let kKeyFg      = UIColor.white
-private let kDividerBg  = UIColor(white: 0.35, alpha: 1)
-private let kGreenFg    = UIColor(red: 0.2, green: 0.85, blue: 0.4, alpha: 1)
+private let kToolbarBg  = AppTheme.uiBg2
+private let kKeyBg      = AppTheme.uiBg3
+private let kKeyFg      = AppTheme.uiWhite
+private let kDividerBg  = AppTheme.uiBorder
+private let kGreenFg    = AppTheme.uiGreen
 
 // MARK: - Tmux groups
 
@@ -92,12 +92,12 @@ final class TmuxPanelInputView: UIInputView {
         let titleLbl = UILabel()
         titleLbl.text = "tmux shortcuts  (Prefix: Ctrl-B)"
         titleLbl.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        titleLbl.textColor = UIColor(white: 0.65, alpha: 1)
+        titleLbl.textColor = AppTheme.uiMuted
         titleLbl.translatesAutoresizingMaskIntoConstraints = false
 
         let doneBtn = UIButton(type: .system)
         doneBtn.setTitle("Done", for: .normal)
-        doneBtn.setTitleColor(UIColor.systemBlue, for: .normal)
+        doneBtn.setTitleColor(AppTheme.uiGreen, for: .normal)
         doneBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
         doneBtn.translatesAutoresizingMaskIntoConstraints = false
         doneBtn.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
@@ -158,7 +158,7 @@ final class TmuxPanelInputView: UIInputView {
         let lbl = UILabel()
         lbl.text = group.title
         lbl.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
-        lbl.textColor = UIColor(white: 0.55, alpha: 1)
+        lbl.textColor = AppTheme.uiMuted
         lbl.textAlignment = .right
         lbl.widthAnchor.constraint(equalToConstant: labelW).isActive = true
         row.addArrangedSubview(lbl)
@@ -180,7 +180,7 @@ final class TmuxPanelInputView: UIInputView {
         let btn = UIButton(type: .custom)
         btn.setTitle(label, for: .normal)
         btn.setTitleColor(kGreenFg, for: .normal)
-        btn.backgroundColor = UIColor(white: 0.22, alpha: 1)
+        btn.backgroundColor = AppTheme.uiBg3
         btn.titleLabel?.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .medium)
         btn.layer.cornerRadius = 6
         btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
@@ -241,6 +241,9 @@ final class KeyboardToolbar: UIInputView {
 
     /// Called when the user taps the tmux button; argument is always true (open panel).
     var onTmuxPanelToggle: ((Bool) -> Void)?
+
+    /// Called when the user taps the Snippets button; argument is always true (open panel).
+    var onSnippetPanelToggle: ((Bool) -> Void)?
 
     // MARK: - Private state
 
@@ -313,24 +316,25 @@ final class KeyboardToolbar: UIInputView {
 
     private func buildKeys(in stack: UIStackView) {
         // ── Group 1: Modifiers ───────────────────────────────────────────
-        addKey("Esc",  seq: "\u{1B}", to: stack)
-        addKey("Tab",  seq: "\t",     to: stack)
-        ctrlButton = addKey("Ctrl", seq: "", to: stack)
-        altButton  = addKey("Alt",  seq: "", to: stack)
+        addKey("Esc",  seq: "\u{1B}", accessibilityLabel: "Escape", to: stack)
+        addKey("Tab",  seq: "\t",     accessibilityLabel: "Tab", to: stack)
+        ctrlButton = addKey("Ctrl", seq: "", accessibilityLabel: "Control", to: stack)
+        altButton  = addKey("Alt",  seq: "", accessibilityLabel: "Option", to: stack)
 
         // ── Group 2: Arrow keys ──────────────────────────────────────────
         addDivider(to: stack)
-        addKey("↑", seq: "\u{1B}[A", to: stack)
-        addKey("↓", seq: "\u{1B}[B", to: stack)
-        addKey("←", seq: "\u{1B}[D", to: stack)
-        addKey("→", seq: "\u{1B}[C", to: stack)
+        addKey("↑", seq: "\u{1B}[A", accessibilityLabel: "Up Arrow", to: stack)
+        addKey("↓", seq: "\u{1B}[B", accessibilityLabel: "Down Arrow", to: stack)
+        addKey("←", seq: "\u{1B}[D", accessibilityLabel: "Left Arrow", to: stack)
+        addKey("→", seq: "\u{1B}[C", accessibilityLabel: "Right Arrow", to: stack)
 
         // ── Group 3: Common symbols ──────────────────────────────────────
         addDivider(to: stack)
-        for (lbl, seq) in [("|","|"), ("~","~"), ("`","`"), ("-","-"),
-                           ("_","_"), ("/","/"), ("\\","\\"),
-                           ("{","{"), ("}","}"), ("[","["), ("]","]")] {
-            addKey(lbl, seq: seq, to: stack)
+        for (lbl, seq, a11y) in [("|","|","Pipe"), ("~","~","Tilde"), ("`","`","Backtick"),
+                                 ("-","-","Minus"), ("_","_","Underscore"), ("/","/","Slash"),
+                                 ("\\","\\","Backslash"), ("{","{","Left Brace"), ("}","}","Right Brace"),
+                                 ("[","[","Left Bracket"), ("]","]","Right Bracket")] {
+            addKey(lbl, seq: seq, accessibilityLabel: a11y, to: stack)
         }
 
         // ── Group 4: Function keys ───────────────────────────────────────
@@ -341,11 +345,17 @@ final class KeyboardToolbar: UIInputView {
         addKey("F4", seq: "\u{1B}OS",   to: stack)
         addKey("F5", seq: "\u{1B}[15~", to: stack)
 
-        // ── tmux toggle ──────────────────────────────────────────────────
+        // ── tmux / snippets toggles ──────────────────────────────────────
         addDivider(to: stack)
         let tmuxBtn = makeKey("tmux ▾", fg: kGreenFg)
+        tmuxBtn.accessibilityLabel = "tmux shortcuts"
         tmuxBtn.addTarget(self, action: #selector(tmuxTapped), for: .touchUpInside)
         stack.addArrangedSubview(tmuxBtn)
+
+        let snippetsBtn = makeKey("Snippets", fg: kGreenFg)
+        snippetsBtn.accessibilityLabel = "Command snippets"
+        snippetsBtn.addTarget(self, action: #selector(snippetsTapped), for: .touchUpInside)
+        stack.addArrangedSubview(snippetsBtn)
 
         // Trailing spacer keeps all buttons left-aligned in .fill distribution.
         let spacer = UIView()
@@ -356,8 +366,14 @@ final class KeyboardToolbar: UIInputView {
     // MARK: - Button factory
 
     @discardableResult
-    private func addKey(_ label: String, seq: String, to stack: UIStackView) -> UIButton {
+    private func addKey(
+        _ label: String,
+        seq: String,
+        accessibilityLabel: String? = nil,
+        to stack: UIStackView
+    ) -> UIButton {
         let btn = makeKey(label)
+        btn.accessibilityLabel = accessibilityLabel ?? label
         btn.addAction(UIAction { [weak self, weak btn] _ in
             guard let self, let btn else { return }
             self.handle(label: label, seq: seq, button: btn)
@@ -424,6 +440,11 @@ final class KeyboardToolbar: UIInputView {
         onTmuxPanelToggle?(true)
     }
 
+    @objc private func snippetsTapped() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onSnippetPanelToggle?(true)
+    }
+
     private func handle(label: String, seq: String, button: UIButton) {
         // Toggle modifiers
         if label == "Ctrl" {
@@ -483,11 +504,11 @@ final class KeyboardToolbar: UIInputView {
     // MARK: - Modifier button appearance
 
     private func refreshCtrl() {
-        ctrlButton?.backgroundColor = ctrlActive ? .systemBlue : kKeyBg
+        ctrlButton?.backgroundColor = ctrlActive ? AppTheme.uiBlue : kKeyBg
     }
 
     private func refreshAlt() {
-        altButton?.backgroundColor = altActive ? .systemOrange : kKeyBg
+        altButton?.backgroundColor = altActive ? AppTheme.uiAmber : kKeyBg
     }
 
     // MARK: - Intrinsic size

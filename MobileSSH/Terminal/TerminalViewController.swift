@@ -16,6 +16,8 @@ final class TerminalViewController: UIViewController {
     var onConnectionClosed: (() -> Void)?
     /// Called immediately when the user taps Disconnect (before channel close completes).
     var onDisconnect: (() -> Void)?
+    /// Called when the user taps Reconnect after an unexpected drop.
+    var onReconnect: (() -> Void)?
 
     var hostTitle: String = "Terminal" {
         didSet { headerTitleLabel?.text = hostTitle }
@@ -31,6 +33,11 @@ final class TerminalViewController: UIViewController {
     private var uploadStatusLabel: UILabel?
     private var statusLabel: UILabel!
     private var statusOverlay: UIView!
+    private var reconnectButton: UIButton!
+    private var closeSessionButton: UIButton!
+    private var statusButtonStack: UIStackView!
+    private var userInitiatedDisconnect = false
+    private var snippetPanel: SnippetPanelInputView?
     private var scrollToBottomButton: UIButton!
     private var scrollObserver: AnyCancellable?
     private var editMenuInteraction: UIEditMenuInteraction?
@@ -57,7 +64,7 @@ final class TerminalViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = AppTheme.uiBg
         overrideUserInterfaceStyle = .dark
         setupHeaderBar()
         setupTerminalView()
@@ -96,33 +103,35 @@ final class TerminalViewController: UIViewController {
 
     private func setupHeaderBar() {
         headerBar = UIView()
-        // True Black — extends from screen top behind Dynamic Island / status bar
-        headerBar.backgroundColor = .black
+        // AppTheme dark surface — extends from screen top behind Dynamic Island / status bar
+        headerBar.backgroundColor = AppTheme.uiBg
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(headerBar)
 
         let sep = UIView()
-        sep.backgroundColor = UIColor(white: 0.2, alpha: 1)
+        sep.backgroundColor = AppTheme.uiBorder
         sep.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(sep)
 
         headerTitleLabel = UILabel()
         headerTitleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-        headerTitleLabel.textColor = .white
+        headerTitleLabel.textColor = AppTheme.uiWhite
         headerTitleLabel.text = hostTitle
         headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(headerTitleLabel)
 
         let uploadButton = UIButton(type: .system)
         uploadButton.setImage(UIImage(systemName: "square.and.arrow.up"), for: .normal)
-        uploadButton.tintColor = .systemBlue
+        uploadButton.tintColor = AppTheme.uiGreen
+        uploadButton.accessibilityLabel = "Upload File"
         uploadButton.translatesAutoresizingMaskIntoConstraints = false
         uploadButton.addTarget(self, action: #selector(uploadTapped), for: .touchUpInside)
         headerBar.addSubview(uploadButton)
 
         let disconnectButton = UIButton(type: .system)
         disconnectButton.setTitle("Disconnect", for: .normal)
-        disconnectButton.setTitleColor(.systemRed, for: .normal)
+        disconnectButton.setTitleColor(AppTheme.uiRed, for: .normal)
+        disconnectButton.accessibilityLabel = "Disconnect"
         disconnectButton.titleLabel?.font = UIFont.systemFont(ofSize: 13)
         disconnectButton.translatesAutoresizingMaskIntoConstraints = false
         disconnectButton.addTarget(self, action: #selector(disconnectTapped), for: .touchUpInside)
@@ -130,8 +139,8 @@ final class TerminalViewController: UIViewController {
 
         // Upload progress bar (hidden by default)
         let progress = UIProgressView(progressViewStyle: .bar)
-        progress.trackTintColor = UIColor(white: 0.2, alpha: 1)
-        progress.progressTintColor = .systemBlue
+        progress.trackTintColor = AppTheme.uiBorder
+        progress.progressTintColor = AppTheme.uiGreen
         progress.translatesAutoresizingMaskIntoConstraints = false
         progress.isHidden = true
         headerBar.addSubview(progress)
@@ -179,6 +188,7 @@ final class TerminalViewController: UIViewController {
     }
 
     @objc private func disconnectTapped() {
+        userInitiatedDisconnect = true
         Task { try? await sshTerminalChannel?.close() }
         onDisconnect?()
     }
@@ -194,6 +204,9 @@ final class TerminalViewController: UIViewController {
         }
         keyboardToolbar.onTmuxPanelToggle = { [weak self] _ in
             self?.showTmuxPanel()
+        }
+        keyboardToolbar.onSnippetPanelToggle = { [weak self] _ in
+            self?.showSnippetPanel()
         }
 
         keyboardProxy = TerminalKeyboardProxy()
@@ -211,7 +224,13 @@ final class TerminalViewController: UIViewController {
         keyboardProxy.applicationCursorKeys = { [weak self] in
             self?.terminalView.getTerminal().applicationCursor ?? false
         }
-        keyboardProxy.setInputAccessoryView(keyboardToolbar)
+        // Do NOT set keyboardToolbar as inputAccessoryView.
+        //
+        // When inputAccessoryView is used with UIKeyInput + Chinese IME, the system IME
+        // candidate bar and our toolbar compete for the same slot just above the keyboard,
+        // causing one to cover the other. Instead we anchor the toolbar directly in the
+        // view hierarchy above view.keyboardLayoutGuide so the keyboard + IME candidate
+        // bar occupy their full native height below the toolbar with no overlap.
 
         terminalView = SSHTerminalView(frame: .zero)
         terminalView.translatesAutoresizingMaskIntoConstraints = false
@@ -220,7 +239,7 @@ final class TerminalViewController: UIViewController {
         // layer against whatever is behind it, which can bleed through when the
         // dirty rect doesn't cover the full viewport (proposal issue #4).
         terminalView.isOpaque = true
-        terminalView.backgroundColor = .black
+        terminalView.backgroundColor = AppTheme.uiBg
         // Disable text prediction on the terminal view — TerminalKeyboardProxy is the
         // first responder, so UIKit's text-prediction engine should never need to query
         // TerminalView for surrounding text.  Without this, the system logs repeated
@@ -241,15 +260,26 @@ final class TerminalViewController: UIViewController {
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.applySettings() }
 
+        keyboardToolbar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(terminalView)
+        view.addSubview(keyboardToolbar)
         view.addSubview(keyboardProxy)
 
         NSLayoutConstraint.activate([
+            // Toolbar sits directly above the keyboard layout guide.
+            // keyboardLayoutGuide.topAnchor tracks the keyboard frame (including the IME
+            // candidate bar which is part of the keyboard) but does NOT include our toolbar
+            // now that it's no longer an inputAccessoryView. This gives the IME its full
+            // native space and puts our toolbar cleanly above it.
+            keyboardToolbar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            keyboardToolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            keyboardToolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
             terminalView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             // 10pt horizontal insets — keeps text clear of rounded corners
             terminalView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
             terminalView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            terminalView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            terminalView.bottomAnchor.constraint(equalTo: keyboardToolbar.topAnchor),
         ])
 
         // Tap the terminal to (re)focus the keyboard proxy, since we block
@@ -279,10 +309,29 @@ final class TerminalViewController: UIViewController {
     private func applySettings() {
         let rawSize = UserDefaults.standard.double(forKey: "terminalFontSize")
         let size = rawSize > 0 ? CGFloat(rawSize) : 13
-        terminalView.font = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        terminalView.font = terminalFont(ofSize: size)
 
         let theme = UserDefaults.standard.string(forKey: "terminalTheme") ?? "dark"
         applyTheme(theme)
+    }
+
+    /// Returns a monospace font with an explicit CJK cascade list.
+    ///
+    /// SwiftTerm draws glyphs via CTFontDrawGlyphs directly on a CGContext,
+    /// bypassing UIKit's automatic font substitution.  SF Mono's cascade list
+    /// in a CGContext does not include CJK fonts, so Chinese/Japanese/Korean
+    /// characters fall back to .notdef (empty box) glyphs.  Explicitly appending
+    /// PingFang SC and Hiragino to the cascade list ensures CoreText finds a real
+    /// glyph for every CJK codepoint before giving up.
+    private func terminalFont(ofSize size: CGFloat) -> UIFont {
+        let base = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let cjkFallbacks: [UIFontDescriptor] = ["PingFangSC-Regular", "PingFangTC-Regular", "HiraginoSans-W3"]
+            .compactMap { name in
+                UIFont(name: name, size: size) != nil ? UIFontDescriptor(name: name, size: size) : nil
+            }
+        guard !cjkFallbacks.isEmpty else { return base }
+        let cascaded = base.fontDescriptor.addingAttributes([.cascadeList: cjkFallbacks])
+        return UIFont(descriptor: cascaded, size: size)
     }
 
     private func applyTheme(_ theme: String) {
@@ -347,7 +396,7 @@ final class TerminalViewController: UIViewController {
                 c(0x83, 0xA5, 0x98), c(0xD3, 0x86, 0x9B), c(0x8E, 0xC0, 0x7C), c(0xEB, 0xDB, 0xB2),
             ])
         default: // "dark" and any unknown theme
-            terminalView.nativeBackgroundColor = .black
+            terminalView.nativeBackgroundColor = AppTheme.uiBg
             terminalView.nativeForegroundColor = UIColor(red: 0.937, green: 0.937, blue: 0.937, alpha: 1)
             terminalView.installColors([
                 c(0x00, 0x00, 0x00), c(0xCC, 0x00, 0x00), c(0x4E, 0x9A, 0x06), c(0xC4, 0xA0, 0x00),
@@ -357,9 +406,12 @@ final class TerminalViewController: UIViewController {
             ])
         }
 
-        // Keep backgroundColor in sync for areas not covered by terminal cells.
+        // Keep backgroundColor in sync for areas not covered by terminal cells,
+        // and keep the header chrome matching the terminal background so the
+        // session reads as one continuous surface (no black band across themes).
         terminalView.backgroundColor = terminalView.nativeBackgroundColor
         view.backgroundColor = terminalView.nativeBackgroundColor
+        headerBar.backgroundColor = terminalView.nativeBackgroundColor
     }
 
     @objc private func terminalTapped() {
@@ -397,7 +449,7 @@ final class TerminalViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             scrollToBottomButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
-            scrollToBottomButton.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
+            scrollToBottomButton.bottomAnchor.constraint(equalTo: keyboardToolbar.topAnchor, constant: -10),
         ])
     }
 
@@ -454,12 +506,32 @@ final class TerminalViewController: UIViewController {
         view.addSubview(statusOverlay)
 
         statusLabel = UILabel()
-        statusLabel.textColor = .white
+        statusLabel.textColor = AppTheme.uiWhite
         statusLabel.font = UIFont.systemFont(ofSize: 15, weight: .medium)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusOverlay.addSubview(statusLabel)
+
+        reconnectButton = UIButton(type: .system)
+        reconnectButton.setTitle("Reconnect", for: .normal)
+        reconnectButton.setTitleColor(AppTheme.uiGreen, for: .normal)
+        reconnectButton.titleLabel?.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .semibold)
+        reconnectButton.addTarget(self, action: #selector(reconnectTapped), for: .touchUpInside)
+
+        closeSessionButton = UIButton(type: .system)
+        closeSessionButton.setTitle("Close", for: .normal)
+        closeSessionButton.setTitleColor(AppTheme.uiRed, for: .normal)
+        closeSessionButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        closeSessionButton.addTarget(self, action: #selector(closeSessionTapped), for: .touchUpInside)
+
+        statusButtonStack = UIStackView(arrangedSubviews: [reconnectButton, closeSessionButton])
+        statusButtonStack.axis = .horizontal
+        statusButtonStack.spacing = 24
+        statusButtonStack.alignment = .center
+        statusButtonStack.translatesAutoresizingMaskIntoConstraints = false
+        statusButtonStack.isHidden = true
+        statusOverlay.addSubview(statusButtonStack)
 
         NSLayoutConstraint.activate([
             statusOverlay.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -468,15 +540,29 @@ final class TerminalViewController: UIViewController {
             statusOverlay.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -40),
 
             statusLabel.topAnchor.constraint(equalTo: statusOverlay.topAnchor, constant: 16),
-            statusLabel.bottomAnchor.constraint(equalTo: statusOverlay.bottomAnchor, constant: -16),
             statusLabel.leadingAnchor.constraint(equalTo: statusOverlay.leadingAnchor, constant: 20),
             statusLabel.trailingAnchor.constraint(equalTo: statusOverlay.trailingAnchor, constant: -20),
+
+            statusButtonStack.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
+            statusButtonStack.centerXAnchor.constraint(equalTo: statusOverlay.centerXAnchor),
+            statusButtonStack.bottomAnchor.constraint(equalTo: statusOverlay.bottomAnchor, constant: -14),
         ])
+    }
+
+    @objc private func reconnectTapped() {
+        onReconnect?()
+    }
+
+    @objc private func closeSessionTapped() {
+        userInitiatedDisconnect = true
+        onConnectionClosed?()
     }
 
     // MARK: - Session Management
 
     func startSession(_ channel: SSHTerminalChannel) {
+        userInitiatedDisconnect = false
+        statusButtonStack?.isHidden = true
         self.sshTerminalChannel = channel
 
         channel.onData = { [weak self] data in
@@ -509,6 +595,7 @@ final class TerminalViewController: UIViewController {
         view.layoutIfNeeded()
         notifyTerminalSize()
 
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         showConnectionStatus("Connected")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             self?.hideStatusOverlay()
@@ -526,15 +613,25 @@ final class TerminalViewController: UIViewController {
     }
 
     private func handleConnectionClosed() {
-        showConnectionStatus("Connection closed")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.onConnectionClosed?()
+        if userInitiatedDisconnect {
+            onConnectionClosed?()
+            return
         }
+        showDisconnectedPrompt()
+    }
+
+    private func showDisconnectedPrompt() {
+        statusLabel.text = "Connection lost"
+        statusButtonStack.isHidden = false
+        statusOverlay.alpha = 1
+        statusOverlay.isHidden = false
+        view.bringSubviewToFront(statusOverlay)
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 
     private func sendInitialDirectory() {
         guard let dir = defaultDirectory, !dir.isEmpty else { return }
-        sendString("cd \(dir)\n")
+        sendString("cd \(shellQuote(dir))\r")
     }
 
     private func sendLoginCommands() {
@@ -545,16 +642,22 @@ final class TerminalViewController: UIViewController {
             for line in commands.components(separatedBy: .newlines) {
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty else { continue }
-                self?.sendString(trimmed + "\n")
+                self?.sendString(trimmed + "\r")
             }
         }
+    }
+
+    private func shellQuote(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     // MARK: - Status Overlay Helpers
 
     func showConnectionStatus(_ message: String) {
         statusLabel.text = message
+        statusButtonStack?.isHidden = true
         statusOverlay.isHidden = false
+        statusOverlay.alpha = 1
         view.bringSubviewToFront(statusOverlay)
     }
 
@@ -701,7 +804,7 @@ final class TerminalViewController: UIViewController {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
 
-    // MARK: - Tmux Panel
+    // MARK: - Custom Input Panels (tmux / snippets)
 
     private func showTmuxPanel() {
         if tmuxPanel == nil {
@@ -713,16 +816,44 @@ final class TerminalViewController: UIViewController {
                 self?.terminalView.getTerminal().applicationCursor ?? false
             }
             panel.onClose = { [weak self] in
-                self?.hideTmuxPanel()
+                self?.hideCustomInputView()
             }
             tmuxPanel = panel
         }
-        // Swap inputView: keyboard disappears, tmux panel fills that space.
-        keyboardProxy.setInputView(tmuxPanel)
+        showCustomInputView(tmuxPanel)
+    }
+
+    private func showSnippetPanel() {
+        let panel = SnippetPanelInputView()
+        panel.snippets = SnippetStore.load()
+        panel.onSnippet = { [weak self] command in
+            var payload = command
+            if !payload.hasSuffix("\r") && !payload.hasSuffix("\n") {
+                payload += "\r"
+            } else {
+                payload = payload.replacingOccurrences(of: "\n", with: "\r")
+            }
+            self?.sendString(payload)
+        }
+        panel.onClose = { [weak self] in
+            self?.hideCustomInputView()
+        }
+        snippetPanel = panel
+        showCustomInputView(panel)
+    }
+
+    /// Swaps the keyboard proxy's inputView to a custom panel (or back to the
+    /// system keyboard when `view` is nil).
+    private func showCustomInputView(_ view: UIView?) {
+        keyboardProxy.setInputView(view)
         keyboardProxy.reloadInputViews()
     }
 
-    private func hideTmuxPanel() {
+    /// Dismisses any custom input panel and returns to the system keyboard.
+    /// Clears the cached panel references so stale state can't leak across sessions.
+    private func hideCustomInputView() {
+        tmuxPanel = nil
+        snippetPanel = nil
         keyboardProxy.setInputView(nil)
         keyboardProxy.reloadInputViews()
     }

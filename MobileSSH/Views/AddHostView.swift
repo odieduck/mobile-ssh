@@ -33,6 +33,7 @@ struct AddHostView: View {
     @State private var isTesting = false
     @State private var showingPrivateKeyInfo = false
     @State private var testConnection_conn: SSHConnection?  // retained for test duration
+    @AppStorage("defaultUsername") private var defaultUsername: String = ""
 
     var port: Int {
         let p = Int(portString) ?? 22
@@ -275,7 +276,11 @@ struct AddHostView: View {
             }
             .onAppear {
                 loadExistingHost()
+                if editingHost == nil, username.isEmpty, !defaultUsername.isEmpty {
+                    username = defaultUsername
+                }
             }
+            .preferredColorScheme(.dark)
         }
     }
 
@@ -355,16 +360,19 @@ struct AddHostView: View {
         Task {
             do {
                 let testHost = buildTestHost()
-                try await conn.connect(
+                let target = SSHEndpoint(
                     host: testHost.effectiveHostname,
                     port: testHost.port,
                     username: testHost.username,
                     authMethod: try buildAuthMethod()
                 )
+                let jump = try buildJumpEndpoint()
+                try await conn.connect(to: target, via: jump)
                 await conn.disconnect()
                 testConnection_conn = nil
                 testResultSuccess = true
-                testResultMessage = "Successfully connected to \(testHost.effectiveHostname):\(testHost.port)"
+                let via = jump.map { " via \($0.host)" } ?? ""
+                testResultMessage = "Successfully connected to \(testHost.effectiveHostname):\(testHost.port)\(via)"
                 showingTestResult = true
                 isTesting = false
             } catch {
@@ -397,6 +405,27 @@ struct AddHostView: View {
         case .privateKey:
             return .privateKey(privateKeyPEM)
         }
+    }
+
+    private func buildJumpEndpoint() throws -> SSHEndpoint? {
+        guard connectionType == .jumpHost else { return nil }
+        guard let jumpId = selectedJumpHostId,
+              let jump = allHosts.first(where: { $0.id == jumpId }) else {
+            throw SSHConnectionError.jumpHostRequired
+        }
+        let method: SSHAuthMethod
+        switch jump.authType {
+        case .password:
+            method = .password(try KeychainStore.getPassword(for: jump.id))
+        case .privateKey:
+            method = .privateKey(try KeychainStore.getPrivateKey(for: jump.id))
+        }
+        return SSHEndpoint(
+            host: jump.effectiveHostname,
+            port: jump.port,
+            username: jump.username,
+            authMethod: method
+        )
     }
 }
 

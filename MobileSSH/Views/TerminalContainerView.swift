@@ -9,6 +9,7 @@ struct TerminalContainerView: UIViewControllerRepresentable {
     let defaultDirectory: String?
     let loginCommands: String?
     var onConnectionClosed: (() -> Void)?
+    var onReconnect: (() -> Void)?
 
     func makeUIViewController(context: Context) -> TerminalViewController {
         TerminalViewController()
@@ -20,6 +21,7 @@ struct TerminalContainerView: UIViewControllerRepresentable {
         uiViewController.uploadPath = uploadPath
         uiViewController.defaultDirectory = defaultDirectory
         uiViewController.loginCommands = loginCommands
+        uiViewController.onReconnect = onReconnect
         if uiViewController.sshTerminalChannel == nil {
             uiViewController.onConnectionClosed = onConnectionClosed
             uiViewController.onDisconnect = onConnectionClosed
@@ -53,17 +55,19 @@ struct TerminalPresentationView: View {
     let host: SSHHost
     let sshTerminalChannel: SSHTerminalChannel
     let sshConnection: SSHConnection
+    var onReconnect: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         TerminalContainerView(
-            hostTitle: host.name.isEmpty ? host.hostname : host.name,
+            hostTitle: host.displayName,
             sshTerminalChannel: sshTerminalChannel,
             sshConnection: sshConnection,
             uploadPath: host.effectiveUploadPath,
             defaultDirectory: host.defaultDirectory,
             loginCommands: host.loginCommands,
-            onConnectionClosed: { dismiss() }
+            onConnectionClosed: { dismiss() },
+            onReconnect: onReconnect
         )
         .toolbar(.hidden, for: .navigationBar)
     }

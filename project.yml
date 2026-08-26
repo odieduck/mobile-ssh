@@ -31,7 +31,8 @@ targets:
     info:
       path: MobileSSH/Info.plist
       properties:
-        UILaunchStoryboardName: ""
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
@@ -52,5 +53,17 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.mobilessh.app
         SWIFT_VERSION: "5.9"
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""
+        DEVELOPMENT_TEAM: "5DP8Q774P4"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+schemes:
+  MobileSSH:
+    build:
+      targets:
+        MobileSSH: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    archive:
+      config: Release

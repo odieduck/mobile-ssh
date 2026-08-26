@@ -3,47 +3,59 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 63;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
 		001968F3B8131A213C94F3BE /* TerminalContainerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAD35A11625CA010625950C2 /* TerminalContainerView.swift */; };
+		0C7D9DD44F22563475365CF9 /* SFTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E359913764D4FFB4C248D130 /* SFTPClient.swift */; };
+		25E0102490192DB30FB33B70 /* SnippetsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC272DB6659D429ECD1AECF5 /* SnippetsView.swift */; };
 		3987AEA356B1DBBA0F7F21F8 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A5484F338275F8B5A9A4DE5 /* SettingsView.swift */; };
+		3B5CFBFF55268335D5C3283A /* KnownHostsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9409EB8B872CD43D6B19336 /* KnownHostsStore.swift */; };
+		4D733E6EE636EDDF670719E4 /* SnippetPanelInputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45D2CDCA70859F0FC0A47F60 /* SnippetPanelInputView.swift */; };
 		51B8927DB4168B05B64E5D26 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DD7475F33C12EA8A48ECF69 /* KeychainStore.swift */; };
 		66A96116EDD0CEDF2BE17749 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 55A3CEC5B44726F54004ABC9 /* SwiftTerm */; };
 		6AFCEF5E5DD18D2EF32A895B /* HostListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7193A7DEEE30ADB1ED963DD0 /* HostListView.swift */; };
+		7CFA8B6D0F8AB3FCCC353225 /* AppLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A02F84A52A923A683E074553 /* AppLock.swift */; };
 		7EA301A2FC76B275951B8392 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CB784E9686DD2331AD491CE7 /* Assets.xcassets */; };
 		8BCA1CF53FAF5D74215F59AC /* KeyboardToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85B897331136E695943084FB /* KeyboardToolbar.swift */; };
+		95E711D701F93CD0AB1DFA9E /* SSHTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D34BCB6196ECAC1269685CE /* SSHTerminalView.swift */; };
 		986325C13B4F39971FB5ED54 /* SSHHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2A6F5427DE49E8DE4A6011 /* SSHHost.swift */; };
 		9FC39EA34C667A3E46E3F447 /* MobileSSHApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8222A69DE2AB9DFD87EF5029 /* MobileSSHApp.swift */; };
 		A33108C036B599B747C235DE /* TerminalViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21C03B9D5B341618E2CB180F /* TerminalViewController.swift */; };
-		F1A2B3C4D5E6F7A8B9C0D1E2 /* SSHTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2D1C0B9A8F7E6D5C4B3A2F1 /* SSHTerminalView.swift */; };
 		A42E45628E802333EEA01E7E /* SSHConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CEB27ABA31C90B9E51FBE0E /* SSHConnection.swift */; };
 		A77906B10ED9FC90E1222A8A /* SSHAuthMethod.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FC80DB27981E7E91B5EF5E4 /* SSHAuthMethod.swift */; };
 		BA1BA0EDD12F0DBB0CA1F4D4 /* AddHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0178EB82AE9B3E828ECABC88 /* AddHostView.swift */; };
 		BD5F3CB179190C7E5C9F0D3E /* SSHTerminalChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 890ABE84CB74A42CB8DF276E /* SSHTerminalChannel.swift */; };
-		C1D2E3F4A5B6C7D8E9F0A1B2 /* SFTPClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E3F4A5B6C7D8E9F0A1B2C3 /* SFTPClient.swift */; };
+		CC8B4D79FE5DBEEBBA3504FC /* SnippetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44040A5EE9D1278312F6BB6 /* SnippetStore.swift */; };
 		DF481780FF9B4E8889460048 /* NIOSSH in Frameworks */ = {isa = PBXBuildFile; productRef = 012434A14E8321C37740B98C /* NIOSSH */; };
+		E590A9A08DC2130D1B31011C /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13FDD39C069975F99B30C7B7 /* Theme.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		0178EB82AE9B3E828ECABC88 /* AddHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddHostView.swift; sourceTree = "<group>"; };
 		0D2A6F5427DE49E8DE4A6011 /* SSHHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHHost.swift; sourceTree = "<group>"; };
+		13FDD39C069975F99B30C7B7 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		21C03B9D5B341618E2CB180F /* TerminalViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalViewController.swift; sourceTree = "<group>"; };
 		2DD7475F33C12EA8A48ECF69 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		2FC80DB27981E7E91B5EF5E4 /* SSHAuthMethod.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHAuthMethod.swift; sourceTree = "<group>"; };
+		3D34BCB6196ECAC1269685CE /* SSHTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTerminalView.swift; sourceTree = "<group>"; };
+		45D2CDCA70859F0FC0A47F60 /* SnippetPanelInputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetPanelInputView.swift; sourceTree = "<group>"; };
 		7193A7DEEE30ADB1ED963DD0 /* HostListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostListView.swift; sourceTree = "<group>"; };
 		7CEB27ABA31C90B9E51FBE0E /* SSHConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHConnection.swift; sourceTree = "<group>"; };
 		8222A69DE2AB9DFD87EF5029 /* MobileSSHApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSSHApp.swift; sourceTree = "<group>"; };
 		85B897331136E695943084FB /* KeyboardToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardToolbar.swift; sourceTree = "<group>"; };
-		E2D1C0B9A8F7E6D5C4B3A2F1 /* SSHTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTerminalView.swift; sourceTree = "<group>"; };
 		890ABE84CB74A42CB8DF276E /* SSHTerminalChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHTerminalChannel.swift; sourceTree = "<group>"; };
-		D2E3F4A5B6C7D8E9F0A1B2C3 /* SFTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPClient.swift; sourceTree = "<group>"; };
 		9A5484F338275F8B5A9A4DE5 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A02F84A52A923A683E074553 /* AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLock.swift; sourceTree = "<group>"; };
 		AAD35A11625CA010625950C2 /* TerminalContainerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalContainerView.swift; sourceTree = "<group>"; };
-		B9A2F15BC2DB8D1337FB7016 /* MobileSSH.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MobileSSH.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B9A2F15BC2DB8D1337FB7016 /* MobileSSH.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MobileSSH.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C9409EB8B872CD43D6B19336 /* KnownHostsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KnownHostsStore.swift; sourceTree = "<group>"; };
 		CB784E9686DD2331AD491CE7 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		CC272DB6659D429ECD1AECF5 /* SnippetsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetsView.swift; sourceTree = "<group>"; };
 		E26BBC46C5ECE6D6BA9F42EF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		E359913764D4FFB4C248D130 /* SFTPClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFTPClient.swift; sourceTree = "<group>"; };
+		E44040A5EE9D1278312F6BB6 /* SnippetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnippetStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -63,7 +75,8 @@
 			isa = PBXGroup;
 			children = (
 				85B897331136E695943084FB /* KeyboardToolbar.swift */,
-				E2D1C0B9A8F7E6D5C4B3A2F1 /* SSHTerminalView.swift */,
+				45D2CDCA70859F0FC0A47F60 /* SnippetPanelInputView.swift */,
+				3D34BCB6196ECAC1269685CE /* SSHTerminalView.swift */,
 				21C03B9D5B341618E2CB180F /* TerminalViewController.swift */,
 			);
 			path = Terminal;
@@ -72,7 +85,7 @@
 		1B873666FA601D7FE9B0BBDE /* SSH */ = {
 			isa = PBXGroup;
 			children = (
-				D2E3F4A5B6C7D8E9F0A1B2C3 /* SFTPClient.swift */,
+				E359913764D4FFB4C248D130 /* SFTPClient.swift */,
 				2FC80DB27981E7E91B5EF5E4 /* SSHAuthMethod.swift */,
 				7CEB27ABA31C90B9E51FBE0E /* SSHConnection.swift */,
 				890ABE84CB74A42CB8DF276E /* SSHTerminalChannel.swift */,
@@ -94,6 +107,7 @@
 				0178EB82AE9B3E828ECABC88 /* AddHostView.swift */,
 				7193A7DEEE30ADB1ED963DD0 /* HostListView.swift */,
 				9A5484F338275F8B5A9A4DE5 /* SettingsView.swift */,
+				CC272DB6659D429ECD1AECF5 /* SnippetsView.swift */,
 				AAD35A11625CA010625950C2 /* TerminalContainerView.swift */,
 			);
 			path = Views;
@@ -102,7 +116,9 @@
 		39B61047FECB99999DE550A0 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				A02F84A52A923A683E074553 /* AppLock.swift */,
 				8222A69DE2AB9DFD87EF5029 /* MobileSSHApp.swift */,
+				13FDD39C069975F99B30C7B7 /* Theme.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -135,6 +151,8 @@
 			isa = PBXGroup;
 			children = (
 				2DD7475F33C12EA8A48ECF69 /* KeychainStore.swift */,
+				C9409EB8B872CD43D6B19336 /* KnownHostsStore.swift */,
+				E44040A5EE9D1278312F6BB6 /* SnippetStore.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -188,6 +206,7 @@
 				LastUpgradeCheck = 1500;
 				TargetAttributes = {
 					2E1343329707CE7EB26A336A = {
+						DevelopmentTeam = 5DP8Q774P4;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -206,6 +225,7 @@
 				B2548B3843B9FE9E5F99256B /* XCRemoteSwiftPackageReference "swift-nio-ssh" */,
 				FB687CCAAE608455E7B0E03D /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 			);
+			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -231,19 +251,25 @@
 			buildActionMask = 2147483647;
 			files = (
 				BA1BA0EDD12F0DBB0CA1F4D4 /* AddHostView.swift in Sources */,
+				7CFA8B6D0F8AB3FCCC353225 /* AppLock.swift in Sources */,
 				6AFCEF5E5DD18D2EF32A895B /* HostListView.swift in Sources */,
 				8BCA1CF53FAF5D74215F59AC /* KeyboardToolbar.swift in Sources */,
 				51B8927DB4168B05B64E5D26 /* KeychainStore.swift in Sources */,
+				3B5CFBFF55268335D5C3283A /* KnownHostsStore.swift in Sources */,
 				9FC39EA34C667A3E46E3F447 /* MobileSSHApp.swift in Sources */,
+				0C7D9DD44F22563475365CF9 /* SFTPClient.swift in Sources */,
 				A77906B10ED9FC90E1222A8A /* SSHAuthMethod.swift in Sources */,
-				C1D2E3F4A5B6C7D8E9F0A1B2 /* SFTPClient.swift in Sources */,
 				A42E45628E802333EEA01E7E /* SSHConnection.swift in Sources */,
 				986325C13B4F39971FB5ED54 /* SSHHost.swift in Sources */,
 				BD5F3CB179190C7E5C9F0D3E /* SSHTerminalChannel.swift in Sources */,
+				95E711D701F93CD0AB1DFA9E /* SSHTerminalView.swift in Sources */,
 				3987AEA356B1DBBA0F7F21F8 /* SettingsView.swift in Sources */,
+				4D733E6EE636EDDF670719E4 /* SnippetPanelInputView.swift in Sources */,
+				CC8B4D79FE5DBEEBBA3504FC /* SnippetStore.swift in Sources */,
+				25E0102490192DB30FB33B70 /* SnippetsView.swift in Sources */,
 				001968F3B8131A213C94F3BE /* TerminalContainerView.swift in Sources */,
 				A33108C036B599B747C235DE /* TerminalViewController.swift in Sources */,
-				F1A2B3C4D5E6F7A8B9C0D1E2 /* SSHTerminalView.swift in Sources */,
+				E590A9A08DC2130D1B31011C /* Theme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -446,7 +472,7 @@
 			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 1.13.0;
+				minimumVersion = 1.2.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */

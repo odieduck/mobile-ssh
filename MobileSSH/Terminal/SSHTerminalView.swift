@@ -230,7 +230,7 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     // MARK: - UITextInputTraits (keeps keyboard settings consistent with TerminalView)
 
     var keyboardType: UIKeyboardType {
-        get { .asciiCapable }
+        get { .default }
         set {}
     }
 

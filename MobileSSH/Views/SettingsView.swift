@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("terminalFontSize") private var fontSize: Double = 13
     @AppStorage("terminalTheme") private var terminalTheme: String = "dark"
     @AppStorage("defaultUsername") private var defaultUsername: String = ""
+    @AppStorage("biometricLock") private var biometricLock = false
 
     @State private var showingKeyGenSheet = false
     @State private var generatedPublicKey: String = ""
@@ -18,6 +19,8 @@ struct SettingsView: View {
     @State private var keyGenError: String?
     @State private var showingTailscaleGuide = false
     @State private var showingVPSGuide = false
+    @State private var showingSnippets = false
+    @State private var showingResetHosts = false
 
     var body: some View {
         NavigationStack {
@@ -48,6 +51,34 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     }
+                }
+
+                // MARK: Security
+                Section("Security") {
+                    Toggle("Require Face ID / Passcode", isOn: $biometricLock)
+                    Text("Locks the app when it goes to the background so saved passwords and keys stay private.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+
+                    LabeledContent("Trusted host keys") {
+                        Text("\(KnownHostsStore.count)")
+                            .foregroundColor(.secondary)
+                    }
+                    Button("Reset Trusted Host Keys", role: .destructive) {
+                        showingResetHosts = true
+                    }
+                }
+
+                // MARK: Snippets
+                Section("Snippets") {
+                    Button {
+                        showingSnippets = true
+                    } label: {
+                        Label("Command Snippets", systemImage: "text.badge.plus")
+                    }
+                    Text("One-tap commands on the terminal toolbar. Useful when typing on a phone keyboard.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 // MARK: SSH Keys
@@ -169,6 +200,18 @@ struct SettingsView: View {
             .sheet(isPresented: $showingVPSGuide) {
                 VPSGuideView()
             }
+            .sheet(isPresented: $showingSnippets) {
+                SnippetsView()
+            }
+            .alert("Reset trusted host keys?", isPresented: $showingResetHosts) {
+                Button("Reset", role: .destructive) {
+                    KnownHostsStore.removeAll()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The next connection to each server will trust its key again (TOFU). Use this after you reinstall a server.")
+            }
+            .preferredColorScheme(.dark)
         }
     }
 

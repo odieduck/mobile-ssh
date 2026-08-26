@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MobileSSH — Terminal in your pocket</title>
+  <meta name="description" content="A native iOS SSH client with a real terminal emulator. Secure connections, Ed25519 keys, and a keyboard built for power users." />
+  <style>
+    /* ─── Reset & Base ─────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:        #070a0d;
+      --bg2:       #0c1018;
+      --bg3:       #121920;
+      --border:    #1e2d3a;
+      --border2:   #2a3d50;
+      --green:     #00e87a;
+      --green-dim: #00a855;
+      --green-glow:rgba(0,232,122,0.15);
+      --amber:     #f0a500;
+      --amber-dim: #a87200;
+      --blue:      #4d9cff;
+      --text:      #b8c8d8;
+      --text2:     #6e8599;
+      --white:     #e8f0f8;
+      --mono:      'Menlo','Cascadia Code','Fira Code','Courier New',monospace;
+      --sans:      -apple-system,'Helvetica Neue',sans-serif;
+    }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    ::selection { background: var(--green); color: #000; }
+
+    /* ─── Noise + Scanline Overlays ────────────────────────────────── */
+    body::before {
+      content: '';
+      position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.035'/%3E%3C/svg%3E");
+      background-size: 200px 200px;
+      opacity: 0.4;
+    }
+
+    /* ─── Scrollbar ─────────────────────────────────────────────────── */
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 3px; }
+
+    /* ─── Nav ───────────────────────────────────────────────────────── */
+    nav {
+      position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 clamp(1.5rem, 5vw, 4rem);
+      height: 60px;
+      background: rgba(7,10,13,0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-logo {
+      display: flex; align-items: center; gap: 10px;
+      text-decoration: none;
+    }
+
+    .nav-logo-icon {
+      width: 28px; height: 28px;
+      background: var(--green);
+      border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--mono);
+      font-size: 13px; font-weight: 700;
+      color: #000;
+      box-shadow: 0 0 12px var(--green-glow);
+    }
+
+    .nav-logo-text {
+      font-family: var(--mono);
+      font-size: 14px; font-weight: 700;
+      color: var(--white);
+      letter-spacing: 0.02em;
+    }
+
+    .nav-cta {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 18px;
+      background: var(--green);
+      color: #000;
+      font-family: var(--mono);
+      font-size: 12px; font-weight: 700;
+      text-decoration: none;
+      border-radius: 6px;
+      letter-spacing: 0.05em;
+      transition: all 0.2s;
+      box-shadow: 0 0 20px rgba(0,232,122,0.25);
+    }
+
+    .nav-cta:hover {
+      background: #2dffa0;
+      box-shadow: 0 0 30px rgba(0,232,122,0.45);
+      transform: translateY(-1px);
+    }
+
+    /* ─── Hero ──────────────────────────────────────────────────────── */
+    .hero {
+      position: relative;
+      min-height: 100vh;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      padding: 120px clamp(1.5rem, 5vw, 4rem) 80px;
+      overflow: hidden;
+    }
+
+    /* Radial glow behind terminal */
+    .hero::after {
+      content: '';
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 800px; height: 500px;
+      background: radial-gradient(ellipse, rgba(0,232,122,0.06) 0%, transparent 70%);
+      pointer-events: none;
+    }
+
+    /* Grid lines */
+    .hero-grid {
+      position: absolute; inset: 0; pointer-events: none;
+      background-image:
+        linear-gradient(var(--border) 1px, transparent 1px),
+        linear-gradient(90deg, var(--border) 1px, transparent 1px);
+      background-size: 60px 60px;
+      mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, black 20%, transparent 100%);
+      opacity: 0.3;
+    }
+
+    .hero-content {
+      position: relative; z-index: 1;
+      text-align: center;
+      max-width: 820px;
+    }
+
+    .hero-badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 5px 14px;
+      background: rgba(0,232,122,0.08);
+      border: 1px solid rgba(0,232,122,0.2);
+      border-radius: 100px;
+      font-family: var(--mono);
+      font-size: 11px; color: var(--green);
+      letter-spacing: 0.08em;
+      margin-bottom: 28px;
+      animation: fadeUp 0.6s ease both;
+    }
+
+    .hero-badge-dot {
+      width: 6px; height: 6px;
+      background: var(--green);
+      border-radius: 50%;
+      animation: pulse 2s ease infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,232,122,0.4); }
+      50% { opacity: 0.7; box-shadow: 0 0 0 4px rgba(0,232,122,0); }
+    }
+
+    h1 {
+      font-family: var(--mono);
+      font-size: clamp(2.4rem, 6vw, 4.2rem);
+      font-weight: 700;
+      line-height: 1.15;
+      color: var(--white);
+      letter-spacing: -0.02em;
+      margin-bottom: 20px;
+      animation: fadeUp 0.6s 0.1s ease both;
+    }
+
+    h1 span {
+      color: var(--green);
+      text-shadow: 0 0 30px rgba(0,232,122,0.4);
+    }
+
+    .hero-sub {
+      font-size: clamp(1rem, 2.5vw, 1.2rem);
+      color: var(--text2);
+      max-width: 520px;
+      margin: 0 auto 40px;
+      animation: fadeUp 0.6s 0.2s ease both;
+    }
+
+    .hero-buttons {
+      display: flex; gap: 14px;
+      align-items: center; justify-content: center;
+      flex-wrap: wrap;
+      animation: fadeUp 0.6s 0.3s ease both;
+    }
+
+    .btn-primary {
+      display: flex; align-items: center; gap: 10px;
+      padding: 14px 28px;
+      background: var(--green);
+      color: #000;
+      font-family: var(--mono);
+      font-size: 13px; font-weight: 700;
+      text-decoration: none;
+      border-radius: 8px;
+      letter-spacing: 0.04em;
+      transition: all 0.2s;
+      box-shadow: 0 0 40px rgba(0,232,122,0.3), 0 4px 20px rgba(0,0,0,0.4);
+    }
+
+    .btn-primary:hover {
+      background: #2dffa0;
+      box-shadow: 0 0 60px rgba(0,232,122,0.5), 0 4px 30px rgba(0,0,0,0.4);
+      transform: translateY(-2px);
+    }
+
+    .btn-primary svg { flex-shrink: 0; }
+
+    .btn-secondary {
+      display: flex; align-items: center; gap: 8px;
+      padding: 14px 24px;
+      border: 1px solid var(--border2);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+      text-decoration: none;
+      border-radius: 8px;
+      transition: all 0.2s;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--green-dim);
+      color: var(--white);
+      background: rgba(0,232,122,0.05);
+    }
+
+    /* ─── Terminal Window ────────────────────────────────────────────── */
+    .terminal-wrap {
+      position: relative; z-index: 1;
+      width: 100%; max-width: 720px;
+      margin: 64px auto 0;
+      animation: fadeUp 0.8s 0.4s ease both;
+    }
+
+    .terminal {
+      background: var(--bg2);
+      border: 1px solid var(--border2);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow:
+        0 0 0 1px rgba(255,255,255,0.04),
+        0 24px 80px rgba(0,0,0,0.7),
+        0 0 60px rgba(0,232,122,0.06);
+    }
+
+    .terminal-titlebar {
+      display: flex; align-items: center; gap: 8px;
+      padding: 12px 16px;
+      background: var(--bg3);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .dot { width: 12px; height: 12px; border-radius: 50%; }
+    .dot-red   { background: #ff5f56; }
+    .dot-amber { background: #ffbd2e; }
+    .dot-green { background: #27c93f; }
+
+    .terminal-title {
+      flex: 1; text-align: center;
+      font-family: var(--mono);
+      font-size: 11px; color: var(--text2);
+      letter-spacing: 0.05em;
+    }
+
+    .terminal-body {
+      padding: 20px 22px 24px;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.7;
+      min-height: 260px;
+    }
+
+    .tl { display: block; }
+    .tl-prompt { color: var(--green); }
+    .tl-cmd    { color: var(--white); }
+    .tl-out    { color: var(--text2); }
+    .tl-ok     { color: var(--green); }
+    .tl-info   { color: var(--blue); }
+    .tl-warn   { color: var(--amber); }
+    .tl-dim    { color: #3a5060; }
+
+    .cursor {
+      display: inline-block;
+      width: 8px; height: 14px;
+      background: var(--green);
+      vertical-align: text-bottom;
+      animation: blink 1s step-end infinite;
+      box-shadow: 0 0 8px var(--green);
+    }
+
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+
+    /* typed animation via clip trick */
+    .typed {
+      display: inline-block;
+      overflow: hidden;
+      white-space: nowrap;
+      animation: typing 2s steps(30, end) both;
+    }
+
+    @keyframes typing {
+      from { width: 0; }
+      to   { width: 100%; }
+    }
+
+    /* Lines stagger in */
+    .tl:nth-child(1)  { animation: fadeIn 0s 0.5s both; }
+    .tl:nth-child(2)  { animation: fadeIn 0s 1.8s both; }
+    .tl:nth-child(3)  { animation: fadeIn 0s 2.2s both; }
+    .tl:nth-child(4)  { animation: fadeIn 0s 2.5s both; }
+    .tl:nth-child(5)  { animation: fadeIn 0s 2.8s both; }
+    .tl:nth-child(6)  { animation: fadeIn 0s 3.1s both; }
+    .tl:nth-child(7)  { animation: fadeIn 0s 3.5s both; }
+    .tl:nth-child(8)  { animation: fadeIn 0s 4.0s both; }
+    .tl:nth-child(9)  { animation: fadeIn 0s 4.3s both; }
+    .tl:nth-child(10) { animation: fadeIn 0s 4.6s both; }
+    .tl:nth-child(11) { animation: fadeIn 0s 5.0s both; }
+
+    @keyframes fadeIn {
+      from { opacity: 0; }
+      to   { opacity: 1; }
+    }
+
+    /* ─── Section base ───────────────────────────────────────────────── */
+    section {
+      position: relative; z-index: 1;
+      padding: clamp(60px, 10vw, 100px) clamp(1.5rem, 5vw, 4rem);
+    }
+
+    .section-label {
+      font-family: var(--mono);
+      font-size: 11px; color: var(--green);
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+
+    h2 {
+      font-family: var(--mono);
+      font-size: clamp(1.6rem, 4vw, 2.4rem);
+      color: var(--white);
+      font-weight: 700;
+      line-height: 1.2;
+      margin-bottom: 16px;
+      letter-spacing: -0.02em;
+    }
+
+    .section-lead {
+      font-size: 1.05rem;
+      color: var(--text2);
+      max-width: 480px;
+    }
+
+    /* ─── Features ───────────────────────────────────────────────────── */
+    .features {
+      max-width: 1100px; margin: 0 auto;
+    }
+
+    .features-header {
+      margin-bottom: 56px;
+    }
+
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .feature-card {
+      background: var(--bg);
+      padding: 36px 32px;
+      transition: background 0.2s;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .feature-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--green-dim), transparent);
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+
+    .feature-card:hover { background: var(--bg2); }
+    .feature-card:hover::before { opacity: 1; }
+
+    .feature-icon {
+      width: 42px; height: 42px;
+      background: rgba(0,232,122,0.07);
+      border: 1px solid rgba(0,232,122,0.15);
+      border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 20px;
+      font-size: 18px;
+    }
+
+    .feature-title {
+      font-family: var(--mono);
+      font-size: 14px; font-weight: 700;
+      color: var(--white);
+      margin-bottom: 10px;
+      letter-spacing: 0.02em;
+    }
+
+    .feature-desc {
+      font-size: 14px;
+      color: var(--text2);
+      line-height: 1.65;
+    }
+
+    .feature-tag {
+      display: inline-flex; align-items: center;
+      margin-top: 16px;
+      padding: 3px 10px;
+      background: rgba(77,156,255,0.08);
+      border: 1px solid rgba(77,156,255,0.18);
+      border-radius: 100px;
+      font-family: var(--mono);
+      font-size: 10px; color: var(--blue);
+      letter-spacing: 0.06em;
+    }
+
+    /* ─── Tech Stack ─────────────────────────────────────────────────── */
+    .stack {
+      background: var(--bg2);
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .stack-inner {
+      max-width: 1100px; margin: 0 auto;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 80px;
+      align-items: center;
+    }
+
+    @media (max-width: 700px) {
+      .stack-inner { grid-template-columns: 1fr; gap: 48px; }
+    }
+
+    .stack-list {
+      list-style: none;
+      display: flex; flex-direction: column;
+      gap: 0;
+    }
+
+    .stack-item {
+      display: flex; align-items: center; gap: 14px;
+      padding: 16px 0;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+
+    .stack-item:last-child { border-bottom: none; }
+
+    .stack-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-g { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot-b { background: var(--blue); box-shadow: 0 0 8px var(--blue); }
+    .dot-a { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+    .stack-name { color: var(--white); font-weight: 600; }
+    .stack-role { color: var(--text2); font-size: 12px; }
+
+    /* ─── Connection mock ─────────────────────────────────────────────── */
+    .conn-demo {
+      background: var(--bg);
+      border: 1px solid var(--border2);
+      border-radius: 10px;
+      padding: 22px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .conn-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .conn-row:last-child { border-bottom: none; }
+
+    .conn-host { display: flex; align-items: center; gap: 10px; }
+
+    .status-dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+    }
+
+    .s-online  { background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse 2.5s ease infinite; }
+    .s-fav     { background: var(--amber); box-shadow: 0 0 8px var(--amber); animation: pulse 3s 0.5s ease infinite; }
+    .s-recent  { background: var(--blue); box-shadow: 0 0 8px var(--blue); animation: pulse 3s 1s ease infinite; }
+
+    .conn-name { color: var(--white); font-weight: 600; }
+    .conn-addr { color: var(--text2); font-size: 11px; }
+    .conn-badge {
+      font-size: 10px; padding: 2px 8px;
+      border-radius: 4px; letter-spacing: 0.06em;
+    }
+
+    .badge-fav    { background: rgba(240,165,0,0.12); color: var(--amber); border: 1px solid rgba(240,165,0,0.2); }
+    .badge-recent { background: rgba(77,156,255,0.1);  color: var(--blue);  border: 1px solid rgba(77,156,255,0.2); }
+
+    /* ─── Keyboard ───────────────────────────────────────────────────── */
+    .keyboard-section {
+      max-width: 1100px; margin: 0 auto;
+    }
+
+    .keyboard-demo {
+      margin-top: 48px;
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
+    }
+
+    .kb-screen {
+      width: 100%; max-width: 380px;
+      background: var(--bg2);
+      border: 1px solid var(--border2);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 16px 48px rgba(0,0,0,0.5);
+    }
+
+    .kb-terminal {
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.6;
+      min-height: 120px;
+      color: var(--text);
+    }
+
+    .kb-toolbar {
+      background: var(--bg3);
+      border-top: 1px solid var(--border);
+      padding: 8px 12px;
+      display: flex; gap: 6px; align-items: center;
+    }
+
+    .kb-key {
+      padding: 6px 12px;
+      background: var(--bg);
+      border: 1px solid var(--border2);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11px; font-weight: 600;
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.15s;
+      user-select: none;
+    }
+
+    .kb-key:hover, .kb-key.active {
+      background: rgba(0,232,122,0.1);
+      border-color: var(--green-dim);
+      color: var(--green);
+    }
+
+    .kb-key.ctrl-key { color: var(--amber); border-color: rgba(240,165,0,0.3); }
+    .kb-key.ctrl-key:hover { background: rgba(240,165,0,0.1); color: var(--amber); }
+
+    .kb-sep { flex: 1; }
+
+    .kb-arrow {
+      display: flex; gap: 4px;
+    }
+
+    /* ─── CTA ────────────────────────────────────────────────────────── */
+    .cta-section {
+      position: relative;
+      overflow: hidden;
+    }
+
+    .cta-bg {
+      position: absolute; inset: 0;
+      background: radial-gradient(ellipse 70% 100% at 50% 100%, rgba(0,232,122,0.07), transparent);
+      pointer-events: none;
+    }
+
+    .cta-inner {
+      position: relative;
+      max-width: 680px; margin: 0 auto;
+      text-align: center;
+    }
+
+    .cta-terminal-line {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--text2);
+      margin-bottom: 32px;
+    }
+
+    .cta-terminal-line .tl-prompt { color: var(--green); }
+
+    .cta-title {
+      font-family: var(--mono);
+      font-size: clamp(1.8rem, 5vw, 3rem);
+      font-weight: 700;
+      color: var(--white);
+      line-height: 1.2;
+      margin-bottom: 16px;
+      letter-spacing: -0.02em;
+    }
+
+    .cta-title span { color: var(--green); text-shadow: 0 0 40px rgba(0,232,122,0.5); }
+
+    .cta-sub {
+      color: var(--text2);
+      margin-bottom: 40px;
+      font-size: 1.05rem;
+    }
+
+    .cta-btn {
+      display: inline-flex; align-items: center; gap: 12px;
+      padding: 18px 36px;
+      background: var(--green);
+      color: #000;
+      font-family: var(--mono);
+      font-size: 14px; font-weight: 700;
+      text-decoration: none;
+      border-radius: 10px;
+      letter-spacing: 0.04em;
+      transition: all 0.2s;
+      box-shadow:
+        0 0 60px rgba(0,232,122,0.35),
+        0 8px 32px rgba(0,0,0,0.4),
+        inset 0 1px 0 rgba(255,255,255,0.2);
+    }
+
+    .cta-btn:hover {
+      background: #2dffa0;
+      box-shadow: 0 0 80px rgba(0,232,122,0.55), 0 8px 40px rgba(0,0,0,0.4);
+      transform: translateY(-3px) scale(1.02);
+    }
+
+    .cta-btn:active { transform: translateY(0) scale(0.99); }
+
+    .cta-note {
+      margin-top: 20px;
+      font-family: var(--mono);
+      font-size: 11px; color: var(--text2);
+      letter-spacing: 0.04em;
+    }
+
+    /* ─── Footer ─────────────────────────────────────────────────────── */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 32px clamp(1.5rem, 5vw, 4rem);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap;
+    }
+
+    .footer-logo {
+      font-family: var(--mono);
+      font-size: 13px; font-weight: 700;
+      color: var(--white);
+    }
+
+    .footer-logo span { color: var(--green); }
+
+    .footer-copy {
+      font-family: var(--mono);
+      font-size: 11px; color: var(--text2);
+    }
+
+    .footer-link {
+      font-family: var(--mono);
+      font-size: 11px; color: var(--text2);
+      text-decoration: none;
+      transition: color 0.15s;
+    }
+
+    .footer-link:hover { color: var(--green); }
+
+    /* ─── Divider ─────────────────────────────────────────────────────── */
+    .divider {
+      height: 1px;
+      background: linear-gradient(90deg, transparent, var(--border2), transparent);
+    }
+
+    /* ─── Animations ─────────────────────────────────────────────────── */
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(20px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Scroll reveal */
+    .reveal {
+      opacity: 0; transform: translateY(24px);
+      transition: opacity 0.6s ease, transform 0.6s ease;
+    }
+
+    .reveal.visible {
+      opacity: 1; transform: translateY(0);
+    }
+
+    /* Stagger children */
+    .reveal-stagger > * {
+      opacity: 0; transform: translateY(20px);
+      transition: opacity 0.5s ease, transform 0.5s ease;
+    }
+
+    .reveal-stagger.visible > *:nth-child(1) { opacity: 1; transform: none; transition-delay: 0.05s; }
+    .reveal-stagger.visible > *:nth-child(2) { opacity: 1; transform: none; transition-delay: 0.15s; }
+    .reveal-stagger.visible > *:nth-child(3) { opacity: 1; transform: none; transition-delay: 0.25s; }
+    .reveal-stagger.visible > *:nth-child(4) { opacity: 1; transform: none; transition-delay: 0.35s; }
+    .reveal-stagger.visible > *:nth-child(5) { opacity: 1; transform: none; transition-delay: 0.45s; }
+    .reveal-stagger.visible > *:nth-child(6) { opacity: 1; transform: none; transition-delay: 0.55s; }
+
+    /* ─── Responsive ─────────────────────────────────────────────────── */
+    @media (max-width: 600px) {
+      .features-grid { grid-template-columns: 1fr; }
+      footer { flex-direction: column; text-align: center; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ── Nav ────────────────────────────────────────────────────────────── -->
+<nav>
+  <a class="nav-logo" href="#">
+    <div class="nav-logo-icon">$_</div>
+    <span class="nav-logo-text">MobileSSH</span>
+  </a>
+  <a class="nav-cta" href="https://testflight.apple.com/join/Bkj5P4J7" target="_blank" rel="noopener">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14.5v-9l6 4.5-6 4.5z"/>
+    </svg>
+    JOIN BETA
+  </a>
+</nav>
+
+<!-- ── Hero ───────────────────────────────────────────────────────────── -->
+<section class="hero">
+  <div class="hero-grid"></div>
+
+  <div class="hero-content">
+    <div class="hero-badge">
+      <div class="hero-badge-dot"></div>
+      NOW IN BETA · iOS 17+
+    </div>
+
+    <h1>The terminal<br/>your iPhone<br/><span>deserves.</span></h1>
+
+    <p class="hero-sub">
+      A native iOS SSH client built on SwiftTerm and NIOSSH.
+      Real terminal rendering, hardware-grade security, and a keyboard that actually works.
+    </p>
+
+    <div class="hero-buttons">
+      <a class="btn-primary" href="https://testflight.apple.com/join/Bkj5P4J7" target="_blank" rel="noopener">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/>
+        </svg>
+        Join Beta on TestFlight
+      </a>
+      <a class="btn-secondary" href="#features">
+        See Features →
+      </a>
+    </div>
+
+    <!-- Terminal window -->
+    <div class="terminal-wrap">
+      <div class="terminal">
+        <div class="terminal-titlebar">
+          <div class="dot dot-red"></div>
+          <div class="dot dot-amber"></div>
+          <div class="dot dot-green"></div>
+          <div class="terminal-title">user@mobilessh — ssh prod-server</div>
+        </div>
+        <div class="terminal-body">
+          <span class="tl"><span class="tl-prompt">➜</span> <span class="tl-cmd">ssh -i ~/.ssh/id_ed25519 user@192.168.1.50</span></span>
+          <span class="tl"><span class="tl-info">▸ Connecting to 192.168.1.50:22…</span></span>
+          <span class="tl"><span class="tl-info">▸ Authenticating with Ed25519 key</span></span>
+          <span class="tl"><span class="tl-ok">✓ Connection established</span></span>
+          <span class="tl tl-dim">──────────────────────────────────────</span>
+          <span class="tl"><span class="tl-warn">Welcome to Ubuntu 24.04 LTS (GNU/Linux 6.8.0)</span></span>
+          <span class="tl tl-dim"> </span>
+          <span class="tl"><span class="tl-prompt">user@prod-server:~$</span> <span class="tl-cmd">htop</span></span>
+          <span class="tl"><span class="tl-out">  PID  USER   %CPU  %MEM  COMMAND</span></span>
+          <span class="tl"><span class="tl-ok">  1    root    0.0   0.1  /sbin/init</span></span>
+          <span class="tl"><span class="tl-prompt">user@prod-server:~$</span> <span class="cursor"></span></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ── Features ───────────────────────────────────────────────────────── -->
+<section id="features">
+  <div class="features">
+    <div class="features-header reveal">
+      <div class="section-label">// features</div>
+      <h2>Built for developers<br/>who live in the terminal.</h2>
+      <p class="section-lead">Every detail engineered for the mobile screen — without sacrificing the power you expect from a desktop SSH client.</p>
+    </div>
+
+    <div class="features-grid reveal-stagger">
+      <div class="feature-card">
+        <div class="feature-icon">⚡</div>
+        <div class="feature-title">Native Terminal Emulator</div>
+        <p class="feature-desc">Powered by SwiftTerm — a full VT100/xterm-compatible terminal renderer running entirely on-device. Colors, control sequences, unicode, all correct.</p>
+        <span class="feature-tag">SwiftTerm</span>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon">🔐</div>
+        <div class="feature-title">Ed25519 Key Auth</div>
+        <p class="feature-desc">Generate and store Ed25519 key pairs directly on your iPhone. Private keys never leave your device — secured in the iOS Keychain.</p>
+        <span class="feature-tag">NIOSSH · Keychain</span>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon">⌨️</div>
+        <div class="feature-title">Power Keyboard Toolbar</div>
+        <p class="feature-desc">Persistent on-screen toolbar with <code style="color:var(--amber);font-family:var(--mono)">Ctrl</code>, <code style="color:var(--amber);font-family:var(--mono)">Esc</code>, <code style="color:var(--amber);font-family:var(--mono)">Tab</code>, and arrow keys. Never reach for a Bluetooth keyboard again.</p>
+        <span class="feature-tag">iOS Native</span>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon">📁</div>
+        <div class="feature-title">Smart Host Management</div>
+        <p class="feature-desc">Organize your servers with favorites and recent connections. Quickly jump between hosts with a clean, searchable list UI.</p>
+        <span class="feature-tag">SwiftData</span>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon">🔄</div>
+        <div class="feature-title">Landscape &amp; Portrait</div>
+        <p class="feature-desc">Full support for all orientations on iPhone and iPad. The terminal reflows and resizes correctly — the server gets proper <code style="color:var(--green);font-family:var(--mono)">SIGWINCH</code> signals.</p>
+        <span class="feature-tag">PTY Resize</span>
+      </div>
+
+      <div class="feature-card">
+        <div class="feature-icon">🛡️</div>
+        <div class="feature-title">Apple NIO Foundation</div>
+        <p class="feature-desc">Built on Apple's SwiftNIO for async networking. No third-party network stacks — just Apple's production-grade event-driven I/O framework.</p>
+        <span class="feature-tag">SwiftNIO</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="divider"></div>
+
+<!-- ── Stack ──────────────────────────────────────────────────────────── -->
+<section class="stack">
+  <div class="stack-inner">
+    <div class="reveal">
+      <div class="section-label">// tech stack</div>
+      <h2>Built on the right<br/>foundations.</h2>
+      <p class="section-lead" style="margin-top:12px">No Electron. No web views. A fully native Swift application using best-in-class open source libraries.</p>
+    </div>
+
+    <div class="reveal">
+      <ul class="stack-list">
+        <li class="stack-item">
+          <div class="stack-dot dot-g"></div>
+          <div>
+            <div class="stack-name">SwiftTerm</div>
+            <div class="stack-role">Terminal emulator engine (VT100/xterm)</div>
+          </div>
+        </li>
+        <li class="stack-item">
+          <div class="stack-dot dot-g"></div>
+          <div>
+            <div class="stack-name">NIOSSH</div>
+            <div class="stack-role">SSH protocol over SwiftNIO async I/O</div>
+          </div>
+        </li>
+        <li class="stack-item">
+          <div class="stack-dot dot-b"></div>
+          <div>
+            <div class="stack-name">Swift Crypto</div>
+            <div class="stack-role">Ed25519 key generation &amp; parsing</div>
+          </div>
+        </li>
+        <li class="stack-item">
+          <div class="stack-dot dot-b"></div>
+          <div>
+            <div class="stack-name">SwiftData</div>
+            <div class="stack-role">Persistent host storage &amp; favorites</div>
+          </div>
+        </li>
+        <li class="stack-item">
+          <div class="stack-dot dot-a"></div>
+          <div>
+            <div class="stack-name">iOS Keychain</div>
+            <div class="stack-role">Encrypted credential &amp; key storage</div>
+          </div>
+        </li>
+        <li class="stack-item">
+          <div class="stack-dot dot-a"></div>
+          <div>
+            <div class="stack-name">SwiftUI + UIKit</div>
+            <div class="stack-role">Hybrid UI — native feel throughout</div>
+          </div>
+        </li>
+      </ul>
+
+      <!-- Host list demo -->
+      <div class="conn-demo" style="margin-top:28px;">
+        <div class="conn-row">
+          <div class="conn-host">
+            <div class="status-dot s-online"></div>
+            <div>
+              <div class="conn-name">prod-server</div>
+              <div class="conn-addr">root@192.168.1.50:22</div>
+            </div>
+          </div>
+          <span class="conn-badge badge-fav">★ FAV</span>
+        </div>
+        <div class="conn-row">
+          <div class="conn-host">
+            <div class="status-dot s-fav"></div>
+            <div>
+              <div class="conn-name">dev-box</div>
+              <div class="conn-addr">ubuntu@10.0.0.12:22</div>
+            </div>
+          </div>
+          <span class="conn-badge badge-fav">★ FAV</span>
+        </div>
+        <div class="conn-row">
+          <div class="conn-host">
+            <div class="status-dot s-recent"></div>
+            <div>
+              <div class="conn-name">pi-cluster</div>
+              <div class="conn-addr">pi@raspberrypi.local:22</div>
+            </div>
+          </div>
+          <span class="conn-badge badge-recent">RECENT</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="divider"></div>
+
+<!-- ── Keyboard showcase ──────────────────────────────────────────────── -->
+<section>
+  <div class="keyboard-section">
+    <div class="reveal" style="text-align:center;max-width:560px;margin:0 auto 0;">
+      <div class="section-label">// keyboard toolbar</div>
+      <h2>The keys you always<br/>need, always visible.</h2>
+      <p class="section-lead" style="margin:12px auto 0;">A fixed row of essential keys docked above the iOS keyboard. Ctrl combos, escape, and arrows — all within thumb reach, all the time.</p>
+    </div>
+
+    <div class="keyboard-demo reveal">
+      <div class="kb-screen">
+        <div class="kb-terminal">
+          <span style="color:var(--green)">user@server:~$</span> <span id="kb-demo-text"></span><span class="cursor" style="animation-duration:0.8s;"></span>
+        </div>
+        <div class="kb-toolbar">
+          <button class="kb-key ctrl-key" onclick="this.classList.toggle('active')">Ctrl</button>
+          <button class="kb-key" onclick="this.classList.toggle('active')">Esc</button>
+          <button class="kb-key" onclick="this.classList.toggle('active')">Tab</button>
+          <div class="kb-sep"></div>
+          <div class="kb-arrow">
+            <button class="kb-key" onclick="this.classList.toggle('active')">↑</button>
+            <button class="kb-key" onclick="this.classList.toggle('active')">↓</button>
+            <button class="kb-key" onclick="this.classList.toggle('active')">←</button>
+            <button class="kb-key" onclick="this.classList.toggle('active')">→</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div class="divider"></div>
+
+<!-- ── CTA ────────────────────────────────────────────────────────────── -->
+<section class="cta-section">
+  <div class="cta-bg"></div>
+  <div class="cta-inner reveal">
+    <div class="cta-terminal-line">
+      <span class="tl-prompt">$</span> open testflight://join/Bkj5P4J7
+    </div>
+    <div class="cta-title">Try it on your<br/><span>iPhone today.</span></div>
+    <p class="cta-sub">
+      Free beta access via TestFlight. Works on iPhone and iPad running iOS&nbsp;17 or later.
+    </p>
+    <a class="cta-btn" href="https://testflight.apple.com/join/Bkj5P4J7" target="_blank" rel="noopener">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/>
+      </svg>
+      Join Beta on TestFlight
+    </a>
+    <div class="cta-note">Free · No account required · iOS 17+</div>
+  </div>
+</section>
+
+<!-- ── Footer ─────────────────────────────────────────────────────────── -->
+<footer>
+  <div class="footer-logo">Mobile<span>SSH</span></div>
+  <span class="footer-copy">© 2026 finbeightai.com</span>
+  <a class="footer-link" href="https://testflight.apple.com/join/Bkj5P4J7" target="_blank" rel="noopener">TestFlight Beta →</a>
+</footer>
+
+<script>
+  // ── Scroll reveal ──────────────────────────────────────────────────
+  const observer = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+      if (e.isIntersecting) {
+        e.target.classList.add('visible');
+        observer.unobserve(e.target);
+      }
+    });
+  }, { threshold: 0.12 });
+
+  document.querySelectorAll('.reveal, .reveal-stagger').forEach(el => observer.observe(el));
+
+  // ── Keyboard demo typing ───────────────────────────────────────────
+  const commands = [
+    'vim /etc/nginx/nginx.conf',
+    'tail -f /var/log/syslog',
+    'docker ps -a',
+    'git log --oneline -10',
+    'top -b -n1 | head -20',
+  ];
+  let ci = 0, ci2 = 0, deleting = false;
+  const el = document.getElementById('kb-demo-text');
+
+  function typeLoop() {
+    if (!el) return;
+    const word = commands[ci];
+    if (!deleting) {
+      el.textContent = word.slice(0, ++ci2);
+      if (ci2 === word.length) { deleting = true; setTimeout(typeLoop, 2200); return; }
+      setTimeout(typeLoop, 60 + Math.random() * 40);
+    } else {
+      el.textContent = word.slice(0, --ci2);
+      if (ci2 === 0) { deleting = false; ci = (ci + 1) % commands.length; setTimeout(typeLoop, 400); return; }
+      setTimeout(typeLoop, 28);
+    }
+  }
+  setTimeout(typeLoop, 1200);
+</script>
+</body>
+</html>
