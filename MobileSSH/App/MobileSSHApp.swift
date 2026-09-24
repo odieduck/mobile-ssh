@@ -20,13 +20,11 @@ struct MobileSSHApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack {
-                HostListView()
-                    .modelContainer(modelContainer)
-                if appLock.isLocked {
-                    AppLockView(lock: appLock)
-                }
-            }
+            // The lock screen is NOT an overlay here — AppLockController puts it in
+            // its own window so it also covers the fullScreenCover terminal.
+            HostListView()
+                .modelContainer(modelContainer)
+                .onAppear { appLock.syncLockWindow() }
             .preferredColorScheme(.dark)
             .tint(AppTheme.green)
         }

@@ -37,6 +37,10 @@ targets:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
         NSLocalNetworkUsageDescription: "MobileSSH needs local network access to connect to SSH servers on your local network."
+        NSFaceIDUsageDescription: "MobileSSH uses Face ID to unlock the app so your saved passwords and SSH keys stay private."
+        # Answers ASC's export-compliance question at upload time. Without it every
+        # build lands in MISSING_EXPORT_COMPLIANCE and never reaches TestFlight.
+        ITSAppUsesNonExemptEncryption: false
         CFBundleName: MobileSSH
         CFBundleDisplayName: MobileSSH
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
@@ -56,8 +60,8 @@ targets:
         SWIFT_VERSION: "5.9"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "5DP8Q774P4"
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "7"
+        MARKETING_VERSION: "1.1.2"
+        CURRENT_PROJECT_VERSION: "9"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 schemes:

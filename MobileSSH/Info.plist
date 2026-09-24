@@ -20,6 +20,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>MobileSSH uses Face ID to unlock the app so your saved passwords and SSH keys stay private.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MobileSSH needs local network access to connect to SSH servers on your local network.</string>
 	<key>UIApplicationSceneManifest</key>

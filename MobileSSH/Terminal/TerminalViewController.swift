@@ -42,6 +42,7 @@ final class TerminalViewController: UIViewController {
     private var scrollObserver: AnyCancellable?
     private var editMenuInteraction: UIEditMenuInteraction?
     private var settingsObserver: AnyCancellable?
+    private var unlockObserver: AnyCancellable?
 
     /// Last size successfully sent to the SSH server.  Used to suppress duplicate
     /// resize requests that fire from viewDidLayoutSubviews / sizeChanged / onReady.
@@ -69,6 +70,15 @@ final class TerminalViewController: UIViewController {
         setupHeaderBar()
         setupTerminalView()
         setupStatusOverlay()
+
+        // The lock window took key status (and the keyboard) while locked; give
+        // the keyboard back once the user unlocks, if the terminal is on screen.
+        unlockObserver = NotificationCenter.default.publisher(for: .appLockDidUnlock)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+                self.keyboardProxy.becomeFirstResponder()
+            }
     }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
