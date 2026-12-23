@@ -15,6 +15,9 @@ enum OpenSSHKeyParseError: LocalizedError {
     case unsupportedCipher(String)
     case invalidKeyData
     case keyExtractionFailed
+    case encryptedKey
+    case unsupportedKeyType(String)
+    case legacyPEMFormat
 
     var errorDescription: String? {
         switch self {
@@ -23,20 +26,44 @@ enum OpenSSHKeyParseError: LocalizedError {
         case .unsupportedCipher(let cipher): return "Unsupported cipher: \(cipher) (only unencrypted keys supported)"
         case .invalidKeyData: return "Invalid key data"
         case .keyExtractionFailed: return "Failed to extract key bytes"
+        case .encryptedKey:
+            return "This private key is protected by a passphrase. Passphrase-protected keys aren't supported yet — use an unencrypted Ed25519 key (ssh-keygen -t ed25519 -N \"\")."
+        case .unsupportedKeyType(let type):
+            return "Unsupported key type \(type). Only Ed25519 keys are supported (ssh-keygen -t ed25519)."
+        case .legacyPEMFormat:
+            return "This key is in the legacy PEM format. Only OpenSSH-format Ed25519 keys are supported (ssh-keygen -t ed25519)."
         }
     }
 }
 
 /// Parses an OpenSSH Ed25519 private key from PEM format and returns a NIOSSHPrivateKey.
 func parseOpenSSHEd25519PrivateKey(pem: String) throws -> NIOSSHPrivateKey {
+    NIOSSHPrivateKey(ed25519Key: try parseOpenSSHEd25519SigningKey(pem: pem))
+}
+
+/// Returns the `ssh-ed25519 AAAA… comment` line for a stored private key, for pasting
+/// into `~/.ssh/authorized_keys`.
+func openSSHPublicKey(fromPrivateKeyPEM pem: String, comment: String = "MobileSSH") throws -> String {
+    let key = try parseOpenSSHEd25519SigningKey(pem: pem)
+    return openSSHPublicKeyLine(for: key.publicKey, comment: comment)
+}
+
+private func parseOpenSSHEd25519SigningKey(pem: String) throws -> Curve25519.Signing.PrivateKey {
+    if pem.contains("BEGIN RSA PRIVATE KEY") || pem.contains("BEGIN EC PRIVATE KEY")
+        || pem.contains("BEGIN DSA PRIVATE KEY") || pem.contains("BEGIN PRIVATE KEY")
+        || pem.contains("BEGIN ENCRYPTED PRIVATE KEY") {
+        throw OpenSSHKeyParseError.legacyPEMFormat
+    }
+
     // Strip PEM headers/footers and whitespace
     let lines = pem.components(separatedBy: .newlines)
-    let base64Lines = lines.filter {
-        !$0.hasPrefix("-----") && !$0.isEmpty
-    }
+    let base64Lines = lines
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.hasPrefix("-----") && !$0.isEmpty }
     let base64String = base64Lines.joined()
 
-    guard let keyData = Data(base64Encoded: base64String, options: .ignoreUnknownCharacters) else {
+    guard !base64String.isEmpty,
+          let keyData = Data(base64Encoded: base64String, options: .ignoreUnknownCharacters) else {
         throw OpenSSHKeyParseError.invalidPEMFormat
     }
 
@@ -54,7 +81,7 @@ func parseOpenSSHEd25519PrivateKey(pem: String) throws -> NIOSSHPrivateKey {
         throw OpenSSHKeyParseError.invalidKeyData
     }
     if cipherName != "none" {
-        throw OpenSSHKeyParseError.unsupportedCipher(cipherName)
+        throw OpenSSHKeyParseError.encryptedKey
     }
 
     // Read kdfname (should be "none")
@@ -90,8 +117,11 @@ func parseOpenSSHEd25519PrivateKey(pem: String) throws -> NIOSSHPrivateKey {
     }
 
     // Read key type string (e.g. "ssh-ed25519")
-    guard let _ = blobReader.readLengthPrefixedString() else {
+    guard let keyType = blobReader.readLengthPrefixedString() else {
         throw OpenSSHKeyParseError.invalidKeyData
+    }
+    guard keyType == "ssh-ed25519" else {
+        throw OpenSSHKeyParseError.unsupportedKeyType(keyType)
     }
 
     // Skip public key bytes (32 bytes for Ed25519, length-prefixed)
@@ -108,23 +138,15 @@ func parseOpenSSHEd25519PrivateKey(pem: String) throws -> NIOSSHPrivateKey {
     let seed = privKeyData.prefix(32)
 
     do {
-        let curve25519Key = try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
-        return NIOSSHPrivateKey(ed25519Key: curve25519Key)
+        return try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
     } catch {
         throw OpenSSHKeyParseError.keyExtractionFailed
     }
 }
 
-// MARK: - Generate Ed25519 Key Pair
-
-func generateEd25519KeyPair() throws -> (privateKeyPEM: String, publicKeyOpenSSH: String) {
-    let privateKey = Curve25519.Signing.PrivateKey()
-    let publicKey = privateKey.publicKey
-
-    // Build OpenSSH public key format: "ssh-ed25519 <base64>"
+private func openSSHPublicKeyLine(for publicKey: Curve25519.Signing.PublicKey, comment: String) -> String {
     var pubKeyBlob = Data()
-    let keyType = "ssh-ed25519"
-    let keyTypeData = keyType.data(using: .utf8)!
+    let keyTypeData = "ssh-ed25519".data(using: .utf8)!
     var len = UInt32(keyTypeData.count).bigEndian
     pubKeyBlob.append(contentsOf: withUnsafeBytes(of: len) { Data($0) })
     pubKeyBlob.append(keyTypeData)
@@ -134,8 +156,16 @@ func generateEd25519KeyPair() throws -> (privateKeyPEM: String, publicKeyOpenSSH
     pubKeyBlob.append(contentsOf: withUnsafeBytes(of: len) { Data($0) })
     pubKeyBlob.append(pubKeyBytes)
 
-    let pubKeyBase64 = pubKeyBlob.base64EncodedString()
-    let publicKeyOpenSSH = "ssh-ed25519 \(pubKeyBase64) MobileSSH"
+    return "ssh-ed25519 \(pubKeyBlob.base64EncodedString()) \(comment)"
+}
+
+// MARK: - Generate Ed25519 Key Pair
+
+func generateEd25519KeyPair() throws -> (privateKeyPEM: String, publicKeyOpenSSH: String) {
+    let privateKey = Curve25519.Signing.PrivateKey()
+    let publicKey = privateKey.publicKey
+
+    let publicKeyOpenSSH = openSSHPublicKeyLine(for: publicKey, comment: "MobileSSH")
 
     // Build OpenSSH private key PEM format
     let privateKeyPEM = buildOpenSSHPrivateKeyPEM(privateKey: privateKey, publicKey: publicKey)
@@ -246,20 +276,21 @@ private func buildOpenSSHPrivateKeyPEM(
 
 // MARK: - DataReader Helper
 
+/// Sequential big-endian reader. `data` may be a slice (non-zero `startIndex`), so every
+/// access is relative to `data.startIndex` and results are re-based copies.
 private struct DataReader {
     let data: Data
     var offset: Int = 0
 
     mutating func readBytes(count: Int) -> [UInt8]? {
-        guard offset + count <= data.count else { return nil }
-        let bytes = Array(data[offset..<offset + count])
-        offset += count
-        return bytes
+        guard let result = readData(count: count) else { return nil }
+        return Array(result)
     }
 
     mutating func readData(count: Int) -> Data? {
-        guard offset + count <= data.count else { return nil }
-        let result = data[offset..<offset + count]
+        guard count >= 0, count <= data.count - offset else { return nil }
+        let start = data.startIndex + offset
+        let result = Data(data[start..<start + count])
         offset += count
         return result
     }

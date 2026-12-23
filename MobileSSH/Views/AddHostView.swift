@@ -32,21 +32,48 @@ struct AddHostView: View {
     @State private var testResultSuccess = false
     @State private var isTesting = false
     @State private var showingPrivateKeyInfo = false
+    @State private var saveError: String?
+    @State private var showingSaveError = false
     @State private var testConnection_conn: SSHConnection?  // retained for test duration
     @AppStorage("defaultUsername") private var defaultUsername: String = ""
 
     var port: Int {
-        let p = Int(portString) ?? 22
+        let p = Int(portString.trimmingCharacters(in: .whitespaces)) ?? 22
         return (1...65535).contains(p) ? p : 22
     }
 
+    /// An empty field means the default port, 22.
     var portIsValid: Bool {
-        if let p = Int(portString) { return (1...65535).contains(p) }
+        let trimmed = portString.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return true }
+        if let p = Int(trimmed) { return (1...65535).contains(p) }
         return false
     }
 
+    /// Hosts that can act as the jump. Chained jumps aren't supported, so hosts that
+    /// themselves need a jump host are left out (unless already selected).
     var jumpHosts: [SSHHost] {
-        allHosts.filter { $0.id != editingHost?.id }
+        allHosts.filter {
+            $0.id != editingHost?.id
+                && ($0.connectionType != .jumpHost || $0.id == selectedJumpHostId)
+        }
+    }
+
+    private var trimmedHostname: String { hostname.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedUsername: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedTailscale: String { tailscaleAddress.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The address that will actually be dialed, mirroring SSHHost.effectiveHostname.
+    private var effectiveAddress: String {
+        connectionType == .tailscale && !trimmedTailscale.isEmpty ? trimmedTailscale : trimmedHostname
+    }
+
+    private var formIsComplete: Bool {
+        guard !effectiveAddress.isEmpty, !trimmedUsername.isEmpty, portIsValid else { return false }
+        if connectionType == .jumpHost {
+            return jumpHosts.contains { $0.id == selectedJumpHostId }
+        }
+        return true
     }
 
     var body: some View {
@@ -69,6 +96,11 @@ struct AddHostView: View {
                         TextField("22", text: $portString)
                             .multilineTextAlignment(.trailing)
                             .keyboardType(.numberPad)
+                    }
+                    if !portIsValid {
+                        Text("Port must be a number from 1 to 65535.")
+                            .font(.caption)
+                            .foregroundColor(AppTheme.red)
                     }
                     LabeledContent("Username") {
                         TextField("username", text: $username)
@@ -150,14 +182,14 @@ struct AddHostView: View {
 
                     case .tailscale:
                         VStack(alignment: .leading, spacing: 8) {
-                            LabeledContent("Tailscale IP") {
-                                TextField("100.x.x.x", text: $tailscaleAddress)
+                            LabeledContent("Tailscale Address") {
+                                TextField("100.x.x.x or name", text: $tailscaleAddress)
                                     .multilineTextAlignment(.trailing)
                                     .autocorrectionDisabled()
                                     .textInputAutocapitalization(.never)
-                                    .keyboardType(.decimalPad)
+                                    .keyboardType(.URL)
                             }
-                            Text("Install Tailscale on your Mac and iPhone. Find your Mac's Tailscale IP in the Tailscale app (starts with 100.x).")
+                            Text("Install Tailscale on your Mac and iPhone. Use your Mac's Tailscale IP (starts with 100.x) or its MagicDNS name, both shown in the Tailscale app.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -249,7 +281,7 @@ struct AddHostView: View {
                             Label("Test Connection", systemImage: "network")
                         }
                     }
-                    .disabled(isTesting || hostname.isEmpty || username.isEmpty || !portIsValid)
+                    .disabled(isTesting || !formIsComplete)
                 }
             }
             .navigationTitle(editingHost == nil ? "Add Host" : "Edit Host")
@@ -260,7 +292,7 @@ struct AddHostView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(hostname.isEmpty || username.isEmpty)
+                        .disabled(!formIsComplete)
                 }
             }
             .alert(testResultSuccess ? "Connection Successful" : "Connection Failed",
@@ -268,6 +300,11 @@ struct AddHostView: View {
                 Button("OK") {}
             } message: {
                 Text(testResultMessage)
+            }
+            .alert("Can't Save Host", isPresented: $showingSaveError) {
+                Button("OK") {}
+            } message: {
+                Text(saveError ?? "Unknown error")
             }
             .alert("Private Key Help", isPresented: $showingPrivateKeyInfo) {
                 Button("OK") {}
@@ -313,41 +350,66 @@ struct AddHostView: View {
     // MARK: - Save
 
     private func save() {
+        // A key that can't be parsed will never connect — say why now rather than
+        // at the first connection attempt.
+        let pem = privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines)
+        if authType == .privateKey {
+            do {
+                guard !pem.isEmpty else {
+                    throw SSHConnectionError.failed("Paste a private key, or switch to password authentication.")
+                }
+                _ = try parseOpenSSHEd25519PrivateKey(pem: pem)
+            } catch {
+                saveError = error.localizedDescription
+                showingSaveError = true
+                return
+            }
+        }
+
+        // Store credentials first so a Keychain failure doesn't leave a host that
+        // looks saved but can't sign in.
+        let hostID = editingHost?.id ?? UUID()
+        do {
+            if authType == .password && !password.isEmpty {
+                try KeychainStore.savePassword(password, for: hostID)
+            } else if authType == .privateKey {
+                try KeychainStore.savePrivateKey(pem, for: hostID)
+            }
+        } catch {
+            saveError = "Couldn't store the credentials in the Keychain. \(error.localizedDescription)"
+            showingSaveError = true
+            return
+        }
+
         let host: SSHHost
         if let existing = editingHost {
             host = existing
         } else {
-            host = SSHHost()
+            host = SSHHost(id: hostID)
             modelContext.insert(host)
         }
 
-        host.name = name
-        host.hostname = hostname
+        // Stray spaces (autocomplete adds a trailing one) break DNS lookups and logins.
+        host.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        host.hostname = trimmedHostname.isEmpty ? effectiveAddress : trimmedHostname
         host.port = port
-        host.username = username
+        host.username = trimmedUsername
         host.authType = authType
         host.connectionType = connectionType
-        host.tailscaleAddress = tailscaleAddress.isEmpty ? nil : tailscaleAddress
-        host.jumpHostId = selectedJumpHostId
+        host.tailscaleAddress = trimmedTailscale.isEmpty ? nil : trimmedTailscale
+        host.jumpHostId = connectionType == .jumpHost ? selectedJumpHostId : nil
         host.notes = notes
         host.isFavorite = isFavorite
-        host.uploadPath = uploadPath.isEmpty ? nil : uploadPath
-        host.defaultDirectory = defaultDirectory.isEmpty ? nil : defaultDirectory
+        let trimmedUploadPath = uploadPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        host.uploadPath = trimmedUploadPath.isEmpty ? nil : trimmedUploadPath
+        let trimmedDirectory = defaultDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        host.defaultDirectory = trimmedDirectory.isEmpty ? nil : trimmedDirectory
         host.loginCommands = loginCommands.isEmpty ? nil : loginCommands
 
-        // Save credentials to Keychain
-        do {
-            if authType == .password && !password.isEmpty {
-                try KeychainStore.savePassword(password, for: host.id)
-            } else if authType == .privateKey && !privateKeyPEM.isEmpty {
-                try KeychainStore.savePrivateKey(privateKeyPEM, for: host.id)
-            }
-        } catch {
-            // Keychain errors are non-fatal; show in notes for debugging
-            print("Keychain save error: \(error)")
-        }
-
-        dismiss()
+        // The password is in the app's own Keychain item now. Emptying the field before
+        // the form goes away keeps iOS from also offering "Save Password?" for iCloud Keychain.
+        password = ""
+        DispatchQueue.main.async { dismiss() }
     }
 
     // MARK: - Test Connection
@@ -372,7 +434,7 @@ struct AddHostView: View {
                 testConnection_conn = nil
                 testResultSuccess = true
                 let via = jump.map { " via \($0.host)" } ?? ""
-                testResultMessage = "Successfully connected to \(testHost.effectiveHostname):\(testHost.port)\(via)"
+                testResultMessage = "Signed in to \(testHost.effectiveHostname):\(testHost.port) as \(testHost.username)\(via)."
                 showingTestResult = true
                 isTesting = false
             } catch {
@@ -388,12 +450,12 @@ struct AddHostView: View {
     private func buildTestHost() -> SSHHost {
         let h = SSHHost(
             name: name,
-            hostname: hostname,
+            hostname: trimmedHostname,
             port: port,
-            username: username,
+            username: trimmedUsername,
             authType: authType,
             connectionType: connectionType,
-            tailscaleAddress: tailscaleAddress.isEmpty ? nil : tailscaleAddress
+            tailscaleAddress: trimmedTailscale.isEmpty ? nil : trimmedTailscale
         )
         return h
     }
@@ -403,7 +465,7 @@ struct AddHostView: View {
         case .password:
             return .password(password)
         case .privateKey:
-            return .privateKey(privateKeyPEM)
+            return .privateKey(privateKeyPEM.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 
@@ -414,11 +476,17 @@ struct AddHostView: View {
             throw SSHConnectionError.jumpHostRequired
         }
         let method: SSHAuthMethod
-        switch jump.authType {
-        case .password:
-            method = .password(try KeychainStore.getPassword(for: jump.id))
-        case .privateKey:
-            method = .privateKey(try KeychainStore.getPrivateKey(for: jump.id))
+        do {
+            switch jump.authType {
+            case .password:
+                method = .password(try KeychainStore.getPassword(for: jump.id))
+            case .privateKey:
+                method = .privateKey(try KeychainStore.getPrivateKey(for: jump.id))
+            }
+        } catch KeychainError.itemNotFound {
+            throw SSHConnectionError.failed(
+                "No saved password or key for the jump host \(jump.displayName). Edit that host first."
+            )
         }
         return SSHEndpoint(
             host: jump.effectiveHostname,

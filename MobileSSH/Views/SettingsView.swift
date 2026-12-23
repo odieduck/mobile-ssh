@@ -9,6 +9,7 @@ struct SettingsView: View {
     @AppStorage("terminalTheme") private var terminalTheme: String = "dark"
     @AppStorage("defaultUsername") private var defaultUsername: String = ""
     @AppStorage("biometricLock") private var biometricLock = false
+    @AppStorage("keepScreenAwake") private var keepScreenAwake = true
 
     @State private var showingKeyGenSheet = false
     @State private var generatedPublicKey: String = ""
@@ -21,6 +22,9 @@ struct SettingsView: View {
     @State private var showingVPSGuide = false
     @State private var showingSnippets = false
     @State private var showingResetHosts = false
+    /// Public half of the device key saved in the Keychain, if there is one.
+    @State private var savedDevicePublicKey: String?
+    @State private var showingSavedKeyCopied = false
 
     var body: some View {
         NavigationStack {
@@ -51,6 +55,11 @@ struct SettingsView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     }
+
+                    Toggle("Keep Screen Awake", isOn: $keepScreenAwake)
+                    Text("Stops the screen from auto-locking during a session. A locked phone suspends the app and drops the SSH connection. Pinch the terminal to change the font size.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 // MARK: Security
@@ -83,10 +92,43 @@ struct SettingsView: View {
 
                 // MARK: SSH Keys
                 Section("SSH Keys") {
+                    // Hidden right after "Save Key", when the block below shows the same key.
+                    if let savedDevicePublicKey, savedDevicePublicKey != generatedPublicKey {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Saved device key (public half):")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+
+                            Text(savedDevicePublicKey)
+                                .font(.system(size: 10, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .background(Color(.secondarySystemBackground))
+                                .cornerRadius(6)
+
+                            Button {
+                                UIPasteboard.general.string = savedDevicePublicKey
+                                showingSavedKeyCopied = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                    showingSavedKeyCopied = false
+                                }
+                            } label: {
+                                Label(showingSavedKeyCopied ? "Copied!" : "Copy Public Key",
+                                      systemImage: showingSavedKeyCopied ? "checkmark" : "doc.on.doc")
+                            }
+                            .buttonStyle(.bordered)
+
+                            Text("Add this line to ~/.ssh/authorized_keys on each server, then pick “Use Device Key” when adding the host.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     Button {
                         generateKey()
                     } label: {
-                        Label("Generate Ed25519 Key Pair", systemImage: "key.fill")
+                        Label(savedDevicePublicKey == nil ? "Generate Ed25519 Key Pair" : "Generate a New Key Pair",
+                              systemImage: "key.fill")
                     }
 
                     if showingGeneratedKey {
@@ -125,7 +167,9 @@ struct SettingsView: View {
                                 .tint(.green)
                             }
 
-                            Text("Tap 'Save Key' to store the private key in the iOS Keychain so you can select it when adding a host.")
+                            Text(savedDevicePublicKey == nil
+                                 ? "Tap 'Save Key' to store the private key in the iOS Keychain so you can select it when adding a host."
+                                 : "Tap 'Save Key' to replace the saved device key with this one. Hosts already set up keep the key they were saved with.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
 
@@ -211,6 +255,7 @@ struct SettingsView: View {
             } message: {
                 Text("The next connection to each server will trust its key again (TOFU). Use this after you reinstall a server.")
             }
+            .onAppear { loadSavedDeviceKey() }
             .preferredColorScheme(.dark)
         }
     }
@@ -228,12 +273,21 @@ struct SettingsView: View {
         }
     }
 
+    private func loadSavedDeviceKey() {
+        guard let pem = try? KeychainStore.getPrivateKey(for: SettingsView.deviceKeyID) else {
+            savedDevicePublicKey = nil
+            return
+        }
+        savedDevicePublicKey = try? openSSHPublicKey(fromPrivateKeyPEM: pem)
+    }
+
     /// Saves the generated private key to the iOS Keychain under a fixed "device key" UUID.
     /// When adding a host, the user can choose to load this stored key.
     private func saveDeviceKeyToKeychain() {
         guard !generatedPrivateKey.isEmpty else { return }
         do {
             try KeychainStore.savePrivateKey(generatedPrivateKey, for: SettingsView.deviceKeyID)
+            loadSavedDeviceKey()
             showingKeySaved = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { showingKeySaved = false }
         } catch {

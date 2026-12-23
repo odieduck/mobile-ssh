@@ -2,6 +2,30 @@ import SwiftUI
 import SwiftData
 import UIKit
 
+/// A host whose saved credential is missing from the Keychain (never entered, or the
+/// app data came from a backup — Keychain items here are this-device-only).
+private enum CredentialError: LocalizedError {
+    case passwordMissing(hostID: UUID, name: String)
+    case keyMissing(name: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .passwordMissing(_, let name):
+            return "No password is saved for \(name). Edit the host and enter it."
+        case .keyMissing(let name):
+            return "No private key is saved for \(name). Edit the host and add its key."
+        }
+    }
+}
+
+private struct PasswordPrompt {
+    /// The host the password belongs to (the jump host, when that is the one missing it).
+    let hostID: UUID
+    let name: String
+    /// The host the user was connecting to.
+    let target: SSHHost
+}
+
 struct HostListView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: [SortDescriptor(\SSHHost.lastConnected, order: .reverse)]) private var hosts: [SSHHost]
@@ -18,6 +42,16 @@ struct HostListView: View {
     @State private var showingTerminal = false
     @State private var showingSettings = false
     @State private var copiedBanner: String?
+    /// Identifies the in-flight connect so a cancelled attempt that finishes late is ignored.
+    @State private var connectAttempt: UUID?
+    /// Passwords typed at the prompt, kept in memory until a sign-in with them succeeds
+    /// (then they move to the Keychain) or fails (then they are dropped).
+    @State private var sessionPasswords: [UUID: String] = [:]
+    @State private var passwordPrompt: PasswordPrompt?
+    @State private var showingPasswordPrompt = false
+    @State private var passwordEntry = ""
+    @State private var hostPendingDelete: SSHHost?
+    @State private var showingDeleteConfirm = false
     #if DEBUG
     @State private var showingDebugTerminal = false
     #endif
@@ -68,7 +102,7 @@ struct HostListView: View {
                 }
 
                 if let host = connectingHost, let conn = activeConnection {
-                    ConnectionStatusOverlay(host: host, connection: conn)
+                    ConnectionStatusOverlay(host: host, connection: conn, onCancel: cancelConnect)
                 }
             }
             .navigationTitle("MobileSSH")
@@ -115,8 +149,35 @@ struct HostListView: View {
             } message: {
                 Text(connectionError ?? "Unknown error")
             }
+            .alert(
+                "Password for \(passwordPrompt?.name ?? "host")",
+                isPresented: $showingPasswordPrompt
+            ) {
+                SecureField("Password", text: $passwordEntry)
+                Button("Connect") { submitPasswordPrompt() }
+                Button("Cancel", role: .cancel) {
+                    passwordEntry = ""
+                    passwordPrompt = nil
+                }
+            } message: {
+                Text("No password is saved on this device for this host. It will be stored in the Keychain after a successful sign-in.")
+            }
+            .alert(
+                "Delete \(hostPendingDelete?.displayName ?? "host")?",
+                isPresented: $showingDeleteConfirm
+            ) {
+                Button("Delete", role: .destructive) {
+                    if let host = hostPendingDelete { deleteHost(host) }
+                    hostPendingDelete = nil
+                }
+                Button("Cancel", role: .cancel) { hostPendingDelete = nil }
+            } message: {
+                Text(deleteConfirmationMessage)
+            }
             .background {
-                if let conn = activeConnection {
+                // While the terminal cover is up (reconnect), the bridge inside the cover
+                // presents the alert instead — this view can't present over it.
+                if let conn = activeConnection, !showingTerminal {
                     HostKeyAlertBridge(connection: conn)
                 }
             }
@@ -135,12 +196,14 @@ struct HostListView: View {
             }
             #endif
             .fullScreenCover(isPresented: $showingTerminal, onDismiss: {
-                Task {
-                    await activeConnection?.disconnect()
-                    activeConnection = nil
-                    activeTerminalChannel = nil
-                    activeHost = nil
-                }
+                // Clear the state right away (not after the async teardown) so a quick
+                // tap on another host can't have its new connection wiped by this one.
+                let conn = activeConnection
+                activeConnection = nil
+                activeTerminalChannel = nil
+                activeHost = nil
+                conn?.cancel()
+                Task { await conn?.disconnect() }
             }) {
                 if let channel = activeTerminalChannel, let host = activeHost, let conn = activeConnection {
                     NavigationStack {
@@ -148,9 +211,12 @@ struct HostListView: View {
                             host: host,
                             sshTerminalChannel: channel,
                             sshConnection: conn,
-                            onReconnect: { reconnectActiveHost() }
+                            onReconnect: { cols, rows in
+                                try await reconnectActiveHost(cols: cols, rows: rows)
+                            }
                         )
                     }
+                    .background { HostKeyAlertBridge(connection: conn) }
                 }
             }
             .overlay(alignment: .top) {
@@ -244,23 +310,30 @@ struct HostListView: View {
                       systemImage: host.isFavorite ? "star.slash" : "star.fill")
             }
             Button {
+                duplicateHost(host)
+            } label: {
+                Label("Duplicate", systemImage: "plus.square.on.square")
+            }
+            Button {
                 copyEndpoint(host)
             } label: {
                 Label("Copy user@host", systemImage: "doc.on.doc")
             }
             Divider()
             Button(role: .destructive) {
-                deleteHost(host)
+                confirmDelete(host)
             } label: {
                 Label("Delete", systemImage: "trash")
             }
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) {
-                deleteHost(host)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // No destructive role: that animates the row away before the user confirms.
+            Button {
+                confirmDelete(host)
             } label: {
                 Label("Delete", systemImage: "trash")
             }
+            .tint(.red)
 
             Button {
                 editingHost = host
@@ -329,33 +402,54 @@ struct HostListView: View {
     // MARK: - Actions
 
     private func connect(to host: SSHHost) {
-        guard connectingHost == nil else { return }
+        guard connectingHost == nil, !showingTerminal else { return }
+        let attempt = UUID()
+        connectAttempt = attempt
         connectingHost = host
+        let conn = SSHConnection()
+        activeConnection = conn
 
-        Task {
+        Task { @MainActor in
             do {
                 let target = try loadEndpoint(for: host)
                 let jump = try loadJumpEndpoint(for: host)
-                let conn = SSHConnection()
-                await MainActor.run { activeConnection = conn }
                 try await conn.connect(to: target, via: jump)
 
                 let (cols, rows) = estimatedTerminalDimensions()
                 let channel = try await conn.openShell(cols: cols, rows: rows)
 
+                // Cancelled while we were waiting: drop the result quietly.
+                guard connectAttempt == attempt else {
+                    await conn.disconnect()
+                    return
+                }
+                persistSessionPasswords(for: host)
                 host.lastConnected = Date()
 
-                await MainActor.run {
-                    activeTerminalChannel = channel
-                    activeHost = host
-                    activeConnection = conn
-                    connectingHost = nil
-                    showingTerminal = true
-                }
+                activeTerminalChannel = channel
+                activeHost = host
+                connectAttempt = nil
+                connectingHost = nil
+                showingTerminal = true
             } catch {
-                await MainActor.run {
-                    connectingHost = nil
-                    activeConnection = nil
+                await conn.disconnect()
+                guard connectAttempt == attempt else { return }
+                connectAttempt = nil
+                connectingHost = nil
+                activeConnection = nil
+
+                switch error {
+                case SSHConnectionError.cancelled:
+                    break
+                case CredentialError.passwordMissing(let hostID, let name):
+                    passwordEntry = ""
+                    passwordPrompt = PasswordPrompt(hostID: hostID, name: name, target: host)
+                    showingPasswordPrompt = true
+                default:
+                    if case SSHConnectionError.authFailed = error {
+                        // Don't keep retrying a mistyped password from the prompt.
+                        forgetSessionPasswords(for: host)
+                    }
                     connectionError = error.localizedDescription
                     showingConnectionError = true
                 }
@@ -363,18 +457,71 @@ struct HostListView: View {
         }
     }
 
-    private func reconnectActiveHost() {
-        guard let host = activeHost else { return }
-        Task {
-            await activeConnection?.disconnect()
-            await MainActor.run {
-                showingTerminal = false
+    /// Stops waiting on the in-flight connect. The attempt itself unwinds in the
+    /// background (a TCP connect can't be interrupted) and its result is ignored.
+    private func cancelConnect() {
+        connectAttempt = nil
+        connectingHost = nil
+        let conn = activeConnection
+        activeConnection = nil
+        conn?.cancel()
+    }
+
+    /// Opens a fresh connection + shell for the host shown in the terminal cover and
+    /// hands them to the terminal, which keeps its scrollback. The cover stays up, so
+    /// `activeConnection` must never go nil in here.
+    private func reconnectActiveHost(cols: Int, rows: Int) async throws -> (SSHTerminalChannel, SSHConnection) {
+        guard let host = activeHost else { throw SSHConnectionError.notConnected }
+        let old = activeConnection
+        let conn = SSHConnection()
+        activeConnection = conn
+        await old?.disconnect()
+        do {
+            let target = try loadEndpoint(for: host)
+            let jump = try loadJumpEndpoint(for: host)
+            try await conn.connect(to: target, via: jump)
+            let channel = try await conn.openShell(cols: cols, rows: rows)
+            // The user may have closed the terminal while this was in flight.
+            guard showingTerminal, activeConnection === conn else {
+                throw SSHConnectionError.cancelled
             }
-            // Let the cover dismiss, then reconnect.
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            await MainActor.run {
-                connect(to: host)
-            }
+            activeTerminalChannel = channel
+            host.lastConnected = Date()
+            return (channel, conn)
+        } catch {
+            await conn.disconnect()
+            throw error
+        }
+    }
+
+    private func submitPasswordPrompt() {
+        guard let prompt = passwordPrompt else { return }
+        let password = passwordEntry
+        passwordEntry = ""
+        passwordPrompt = nil
+        guard !password.isEmpty else { return }
+        sessionPasswords[prompt.hostID] = password
+        connect(to: prompt.target)
+    }
+
+    /// The host itself plus its jump host, if any.
+    private func hostChain(for host: SSHHost) -> [SSHHost] {
+        guard host.connectionType == .jumpHost,
+              let jump = hosts.first(where: { $0.id == host.jumpHostId }) else { return [host] }
+        return [host, jump]
+    }
+
+    /// A password typed at the prompt just worked — keep it for next time.
+    private func persistSessionPasswords(for host: SSHHost) {
+        for member in hostChain(for: host) {
+            guard let password = sessionPasswords.removeValue(forKey: member.id) else { continue }
+            try? KeychainStore.savePassword(password, for: member.id)
+        }
+    }
+
+    private func forgetSessionPasswords(for host: SSHHost) {
+        for member in hostChain(for: host) {
+            sessionPasswords[member.id] = nil
         }
     }
 
@@ -399,17 +546,68 @@ struct HostListView: View {
     private func loadAuthMethod(for host: SSHHost) throws -> SSHAuthMethod {
         switch host.authType {
         case .password:
-            let password = try KeychainStore.getPassword(for: host.id)
-            return .password(password)
+            if let typed = sessionPasswords[host.id] { return .password(typed) }
+            do {
+                return .password(try KeychainStore.getPassword(for: host.id))
+            } catch KeychainError.itemNotFound {
+                throw CredentialError.passwordMissing(hostID: host.id, name: host.displayName)
+            }
         case .privateKey:
-            let pem = try KeychainStore.getPrivateKey(for: host.id)
-            return .privateKey(pem)
+            do {
+                return .privateKey(try KeychainStore.getPrivateKey(for: host.id))
+            } catch KeychainError.itemNotFound {
+                throw CredentialError.keyMissing(name: host.displayName)
+            }
         }
+    }
+
+    private func confirmDelete(_ host: SSHHost) {
+        hostPendingDelete = host
+        showingDeleteConfirm = true
+    }
+
+    private var deleteConfirmationMessage: String {
+        var message = "Its saved password or key is removed from this device."
+        if let host = hostPendingDelete {
+            let dependents = hosts.filter { $0.connectionType == .jumpHost && $0.jumpHostId == host.id }
+            if !dependents.isEmpty {
+                let names = dependents.map(\.displayName).joined(separator: ", ")
+                message += "\n\n\(names) connect\(dependents.count == 1 ? "s" : "") through it as a jump host and will stop working."
+            }
+        }
+        return message
     }
 
     private func deleteHost(_ host: SSHHost) {
         KeychainStore.delete(for: host.id)
+        sessionPasswords[host.id] = nil
         modelContext.delete(host)
+    }
+
+    /// Copies a host (settings and saved credentials) and opens the copy for editing.
+    private func duplicateHost(_ host: SSHHost) {
+        let copy = SSHHost(
+            name: host.displayName + " copy",
+            hostname: host.hostname,
+            port: host.port,
+            username: host.username,
+            authType: host.authType,
+            connectionType: host.connectionType,
+            tailscaleAddress: host.tailscaleAddress,
+            jumpHostId: host.jumpHostId,
+            notes: host.notes,
+            uploadPath: host.uploadPath,
+            defaultDirectory: host.defaultDirectory,
+            loginCommands: host.loginCommands
+        )
+        if let password = try? KeychainStore.getPassword(for: host.id) {
+            try? KeychainStore.savePassword(password, for: copy.id)
+        }
+        if let key = try? KeychainStore.getPrivateKey(for: host.id) {
+            try? KeychainStore.savePrivateKey(key, for: copy.id)
+        }
+        modelContext.insert(copy)
+        editingHost = copy
     }
 
     private func toggleFavorite(_ host: SSHHost) {
@@ -474,7 +672,8 @@ struct HostRowView: View {
                     }
                 }
 
-                Text("\(host.username)@\(host.effectiveHostname):\(host.port)")
+                // verbatim: a localized Text would print port 2222 as "2,222".
+                Text(verbatim: "\(host.username)@\(host.effectiveHostname):\(host.port)")
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(AppTheme.muted)
                     .lineLimit(1)
@@ -522,6 +721,7 @@ struct HostRowView: View {
 private struct ConnectionStatusOverlay: View {
     let host: SSHHost
     @ObservedObject var connection: SSHConnection
+    let onCancel: () -> Void
 
     var body: some View {
         ZStack {
@@ -536,6 +736,10 @@ private struct ConnectionStatusOverlay: View {
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(AppTheme.muted)
                     .multilineTextAlignment(.center)
+                Button("Cancel", action: onCancel)
+                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .foregroundColor(AppTheme.red)
+                    .padding(.top, 4)
             }
             .padding(28)
             .frame(maxWidth: 320)

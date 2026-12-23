@@ -152,23 +152,23 @@ final class SFTPChannelHandler: ChannelDuplexHandler {
 
     private func processIncoming() {
         while inBuffer.readableBytes >= 5 {
-            let readerIdx = inBuffer.readerIndex
-            guard let length = inBuffer.getInteger(at: readerIdx, as: UInt32.self),
-                  inBuffer.readableBytes >= Int(length) + 4 else {
+            guard let length = inBuffer.getInteger(at: inBuffer.readerIndex, as: UInt32.self) else { break }
+            // A packet can't be empty, and nothing we request produces a huge reply.
+            guard length >= 1, length <= 1_048_576 else {
+                failAll(SFTPError.protocolError("Bad packet length \(length)"))
+                channelContext?.close(promise: nil)
+                return
+            }
+            guard inBuffer.readableBytes >= Int(length) + 4 else {
                 break // incomplete packet
             }
 
-            // Consume the length prefix
+            // Parse from a slice so a short or odd packet can never eat into the next one.
             inBuffer.moveReaderIndex(forwardBy: 4)
-            guard let typeByte = inBuffer.readInteger(as: UInt8.self) else { break }
-            let payloadRemaining = Int(length) - 1
+            guard var packet = inBuffer.readSlice(length: Int(length)),
+                  let typeByte = packet.readInteger(as: UInt8.self) else { break }
 
-            if typeByte == 2 { // SSH_FXP_VERSION
-                let _ = inBuffer.readInteger(as: UInt32.self) // server version
-                // Skip any extensions
-                let consumed = 4
-                let skip = payloadRemaining - consumed
-                if skip > 0 { inBuffer.moveReaderIndex(forwardBy: skip) }
+            if typeByte == 2 { // SSH_FXP_VERSION (version + extensions, all ignored)
                 state = .ready
                 readyContinuation?.resume()
                 readyContinuation = nil
@@ -176,46 +176,45 @@ final class SFTPChannelHandler: ChannelDuplexHandler {
             }
 
             // All other types have a request-id after the type byte
-            guard let requestId = inBuffer.readInteger(as: UInt32.self) else { break }
+            guard let requestId = packet.readInteger(as: UInt32.self) else { continue }
 
             switch typeByte {
             case 102: // SSH_FXP_HANDLE
-                if let handleData = readSFTPString() {
+                if let handleData = Self.readSFTPString(&packet) {
                     pendingResponses.removeValue(forKey: requestId)?.resume(returning: .handle(handleData))
                 } else {
-                    let skip = payloadRemaining - 4
-                    if skip > 0 { inBuffer.moveReaderIndex(forwardBy: skip) }
+                    pendingResponses.removeValue(forKey: requestId)?
+                        .resume(throwing: SFTPError.unexpectedResponse)
                 }
 
             case 101: // SSH_FXP_STATUS
-                if let code = inBuffer.readInteger(as: UInt32.self) {
+                if let code = packet.readInteger(as: UInt32.self) {
                     let message: String
-                    if let msgData = readSFTPString() {
+                    if let msgData = Self.readSFTPString(&packet) {
                         message = String(data: msgData, encoding: .utf8) ?? ""
                     } else {
                         message = ""
                     }
-                    let _ = readSFTPString() // language tag (optional, may fail at end-of-packet)
                     pendingResponses.removeValue(forKey: requestId)?
                         .resume(returning: .status(code, message))
                 } else {
-                    let skip = payloadRemaining - 4
-                    if skip > 0 { inBuffer.moveReaderIndex(forwardBy: skip) }
+                    pendingResponses.removeValue(forKey: requestId)?
+                        .resume(throwing: SFTPError.unexpectedResponse)
                 }
 
             default:
-                // Unknown packet — skip it
-                let consumed = 4 // requestId
-                let skip = payloadRemaining - consumed
-                if skip > 0 { inBuffer.moveReaderIndex(forwardBy: skip) }
+                // A reply type we never ask for — don't leave the caller hanging.
+                pendingResponses.removeValue(forKey: requestId)?
+                    .resume(throwing: SFTPError.unexpectedResponse)
             }
         }
+        inBuffer.discardReadBytes()
     }
 
-    private func readSFTPString() -> Data? {
-        guard let length = inBuffer.readInteger(as: UInt32.self),
-              length <= inBuffer.readableBytes,
-              let bytes = inBuffer.readBytes(length: Int(length)) else {
+    private static func readSFTPString(_ buffer: inout ByteBuffer) -> Data? {
+        guard let length = buffer.readInteger(as: UInt32.self),
+              length <= buffer.readableBytes,
+              let bytes = buffer.readBytes(length: Int(length)) else {
             return nil
         }
         return Data(bytes)
@@ -230,6 +229,11 @@ final class SFTPChannelHandler: ChannelDuplexHandler {
     }
 
     fileprivate func registerContinuation(requestId: UInt32, continuation: CheckedContinuation<SFTPResponse, Error>) {
+        // After the channel has gone away nothing would ever resume this.
+        if case .failed(let error) = state {
+            continuation.resume(throwing: error)
+            return
+        }
         pendingResponses[requestId] = continuation
     }
 
@@ -300,9 +304,6 @@ final class SFTPClient {
 
         let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
         let totalBytes = (attrs[.size] as? UInt64) ?? 0
-        guard totalBytes > 0 else {
-            throw SFTPError.fileReadError("File is empty")
-        }
 
         // SFTP OPEN (create + write + truncate)
         let handle = try await openFile(remotePath: remotePath)
@@ -318,12 +319,50 @@ final class SFTPClient {
             try await writeChunk(handle: handle, offset: offset, data: chunk)
             offset += UInt64(chunk.count)
 
-            let fraction = min(1.0, Double(offset) / Double(totalBytes))
+            let fraction = totalBytes > 0 ? min(1.0, Double(offset) / Double(totalBytes)) : 1.0
             await MainActor.run { progress(fraction) }
+        }
+        if totalBytes == 0 {
+            await MainActor.run { progress(1.0) }
         }
 
         // SFTP CLOSE
         try await closeHandle(handle)
+    }
+
+    /// Normalizes a user-entered upload folder for SFTP, which starts in the home directory
+    /// and doesn't expand "~": "~/uploads/" → "uploads", "~" → "", "/srv//x/" → "/srv/x".
+    static func normalizedRemoteDirectory(_ raw: String) -> String {
+        var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path == "~" { return "" }
+        if path.hasPrefix("~/") { path.removeFirst(2) }
+        let isAbsolute = path.hasPrefix("/")
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).filter { $0 != "." }
+        let joined = parts.joined(separator: "/")
+        return isAbsolute ? "/" + joined : joined
+    }
+
+    /// Joins a normalized directory and a filename into a remote path.
+    static func remotePath(directory: String, filename: String) -> String {
+        if directory.isEmpty { return filename }
+        return directory.hasSuffix("/") ? directory + filename : directory + "/" + filename
+    }
+
+    /// `mkdir -p`: creates each missing component of `path`. Failures on the way down
+    /// (usually "already exists") are ignored; the last component is checked.
+    func makeDirectories(_ path: String) async throws {
+        let isAbsolute = path.hasPrefix("/")
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !parts.isEmpty else { return }
+        var current: String? = isAbsolute ? "" : nil
+        for (index, part) in parts.enumerated() {
+            current = current.map { $0 + "/" + part } ?? part
+            if index == parts.count - 1 {
+                try await mkdir(current!)
+            } else {
+                try? await mkdir(current!)
+            }
+        }
     }
 
     /// Create a directory on the remote server. Ignores "already exists" errors.

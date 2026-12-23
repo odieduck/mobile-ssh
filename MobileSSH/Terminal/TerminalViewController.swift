@@ -16,8 +16,10 @@ final class TerminalViewController: UIViewController {
     var onConnectionClosed: (() -> Void)?
     /// Called immediately when the user taps Disconnect (before channel close completes).
     var onDisconnect: (() -> Void)?
-    /// Called when the user taps Reconnect after an unexpected drop.
-    var onReconnect: (() -> Void)?
+    /// Called when the user taps Reconnect after an unexpected drop. Opens a fresh
+    /// connection and a shell of the given size; the session then resumes in this same
+    /// terminal, so the scrollback is kept.
+    var onReconnect: ((_ cols: Int, _ rows: Int) async throws -> (SSHTerminalChannel, SSHConnection))?
 
     var hostTitle: String = "Terminal" {
         didSet { headerTitleLabel?.text = hostTitle }
@@ -37,8 +39,20 @@ final class TerminalViewController: UIViewController {
     private var closeSessionButton: UIButton!
     private var statusButtonStack: UIStackView!
     private var userInitiatedDisconnect = false
+    /// True between startSession and the moment that session's channel closes.
+    private var sessionActive = false
+    private var isReconnecting = false
+    /// Bumped whenever the status overlay changes, so a delayed auto-hide can't
+    /// dismiss a newer message (e.g. hide "Connection lost" 1.5 s after "Connected").
+    private var statusGeneration = 0
+    private var keyboardToggleButton: UIButton!
+    private var keyboardObservers = Set<AnyCancellable>()
+    private var appliedFontSize: CGFloat = 0
+    private var appliedTheme: String?
+    private var pinchStartFontSize: CGFloat = 13
     private var snippetPanel: SnippetPanelInputView?
     private var scrollToBottomButton: UIButton!
+    private let compositionLabel = UILabel()
     private var scrollObserver: AnyCancellable?
     private var editMenuInteraction: UIEditMenuInteraction?
     private var settingsObserver: AnyCancellable?
@@ -86,11 +100,20 @@ final class TerminalViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         keyboardProxy.becomeFirstResponder()
+        updateIdleTimer()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         keyboardProxy.resignFirstResponder()
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// Keeps the screen on while a live session is showing (auto-lock suspends the app,
+    /// which drops the SSH connection). Controlled by Settings › Keep Screen Awake.
+    private func updateIdleTimer() {
+        let enabled = UserDefaults.standard.object(forKey: "keepScreenAwake") as? Bool ?? true
+        UIApplication.shared.isIdleTimerDisabled = enabled && sessionActive && view.window != nil
     }
 
     override func viewDidLayoutSubviews() {
@@ -127,6 +150,8 @@ final class TerminalViewController: UIViewController {
         headerTitleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         headerTitleLabel.textColor = AppTheme.uiWhite
         headerTitleLabel.text = hostTitle
+        headerTitleLabel.lineBreakMode = .byTruncatingMiddle
+        headerTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(headerTitleLabel)
 
@@ -146,6 +171,14 @@ final class TerminalViewController: UIViewController {
         disconnectButton.translatesAutoresizingMaskIntoConstraints = false
         disconnectButton.addTarget(self, action: #selector(disconnectTapped), for: .touchUpInside)
         headerBar.addSubview(disconnectButton)
+
+        keyboardToggleButton = UIButton(type: .system)
+        keyboardToggleButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+        keyboardToggleButton.tintColor = AppTheme.uiMuted
+        keyboardToggleButton.accessibilityLabel = "Hide Keyboard"
+        keyboardToggleButton.translatesAutoresizingMaskIntoConstraints = false
+        keyboardToggleButton.addTarget(self, action: #selector(keyboardToggleTapped), for: .touchUpInside)
+        headerBar.addSubview(keyboardToggleButton)
 
         // Upload progress bar (hidden by default)
         let progress = UIProgressView(progressViewStyle: .bar)
@@ -175,12 +208,19 @@ final class TerminalViewController: UIViewController {
             // Pin content to the center of the 36pt content area below the safe area
             headerTitleLabel.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
             headerTitleLabel.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
+            headerTitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: uploadButton.trailingAnchor, constant: 8),
+            headerTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: keyboardToggleButton.leadingAnchor, constant: -8),
 
             uploadButton.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
             uploadButton.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 12),
 
             disconnectButton.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
             disconnectButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
+
+            keyboardToggleButton.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
+            keyboardToggleButton.trailingAnchor.constraint(equalTo: disconnectButton.leadingAnchor, constant: -14),
+            keyboardToggleButton.widthAnchor.constraint(equalToConstant: 32),
+            keyboardToggleButton.heightAnchor.constraint(equalToConstant: 32),
 
             progress.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
             progress.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
@@ -199,14 +239,43 @@ final class TerminalViewController: UIViewController {
 
     @objc private func disconnectTapped() {
         userInitiatedDisconnect = true
-        Task { try? await sshTerminalChannel?.close() }
+        Task { await sshTerminalChannel?.close() }
         onDisconnect?()
+    }
+
+    /// Hides the software keyboard to see more of the screen, or brings it back.
+    @objc private func keyboardToggleTapped() {
+        if keyboardProxy.isFirstResponder {
+            hideCustomInputView()
+            keyboardProxy.resignFirstResponder()
+        } else {
+            keyboardProxy.becomeFirstResponder()
+        }
+        updateKeyboardToggle()
+    }
+
+    private func observeKeyboardVisibility() {
+        let center = NotificationCenter.default
+        center.publisher(for: UIResponder.keyboardDidShowNotification)
+            .merge(with: center.publisher(for: UIResponder.keyboardDidHideNotification))
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateKeyboardToggle() }
+            .store(in: &keyboardObservers)
+    }
+
+    private func updateKeyboardToggle() {
+        let focused = keyboardProxy.isFirstResponder
+        keyboardToggleButton.setImage(
+            UIImage(systemName: focused ? "keyboard.chevron.compact.down" : "keyboard"), for: .normal)
+        keyboardToggleButton.accessibilityLabel = focused ? "Hide Keyboard" : "Show Keyboard"
     }
 
     private func setupTerminalView() {
 
         keyboardToolbar = KeyboardToolbar()
         keyboardToolbar.onKeyPressed = { [weak self] sequence in
+            // Letters still being composed by an IME were typed before this key.
+            self?.keyboardProxy.commitComposition()
             self?.sendString(sequence)
         }
         keyboardToolbar.applicationCursorKeys = { [weak self] in
@@ -230,6 +299,24 @@ final class TerminalViewController: UIViewController {
         keyboardProxy.onBackspace = { [weak self] in
             self?.sendString("\u{7f}")
         }
+        // Hardware-keyboard chords (Ctrl+C, …) arrive fully encoded; the toolbar's
+        // sticky Ctrl/Alt must not be applied on top.
+        keyboardProxy.onRawInput = { [weak self] sequence in
+            self?.sendString(sequence)
+        }
+        keyboardProxy.onPaste = { [weak self] text in
+            self?.pasteText(text)
+        }
+        keyboardProxy.onMarkedTextChange = { [weak self] text in
+            self?.showComposition(text)
+        }
+        keyboardProxy.sendsCompositionImmediately = { [weak self] in
+            self?.keyboardToolbar.hasActiveModifier ?? false
+        }
+        keyboardProxy.compositionRect = { [weak self] in
+            guard let self else { return .zero }
+            return self.keyboardProxy.convert(self.compositionFrame(for: self.compositionLabel.bounds.size), from: self.view)
+        }
         // Physical keyboard arrow keys and F-keys also need DECCKM awareness.
         keyboardProxy.applicationCursorKeys = { [weak self] in
             self?.terminalView.getTerminal().applicationCursor ?? false
@@ -245,6 +332,10 @@ final class TerminalViewController: UIViewController {
         terminalView = SSHTerminalView(frame: .zero)
         terminalView.translatesAutoresizingMaskIntoConstraints = false
         terminalView.terminalDelegate = self
+        terminalView.onPaste = { [weak self] text in
+            self?.keyboardProxy.becomeFirstResponder()
+            self?.pasteText(text)
+        }
         // Opaque + solid background: prevents UIKit from compositing the terminal
         // layer against whatever is behind it, which can bleed through when the
         // dirty rect doesn't cover the full viewport (proposal issue #4).
@@ -259,21 +350,27 @@ final class TerminalViewController: UIViewController {
         terminalView.autocorrectionType = .no
         terminalView.spellCheckingType = .no
 
-        // 2 000-line scrollback.  changeHistorySize operates on the live buffer
+        // 5 000-line scrollback.  changeHistorySize operates on the live buffer
         // and survives normal resizes (Buffer.resize preserves buffer.scrollback).
-        terminalView.getTerminal().changeHistorySize(2000)
+        terminalView.getTerminal().changeHistorySize(5000)
 
         applySettings()
 
         // Re-apply settings whenever the user changes them from the Settings sheet.
         settingsObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.applySettings() }
+            .sink { [weak self] _ in
+                self?.applySettings()
+                self?.updateIdleTimer()
+            }
 
         keyboardToolbar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(terminalView)
         view.addSubview(keyboardToolbar)
         view.addSubview(keyboardProxy)
+
+        compositionLabel.isHidden = true
+        view.addSubview(compositionLabel)
 
         NSLayoutConstraint.activate([
             // Toolbar sits directly above the keyboard layout guide.
@@ -302,27 +399,92 @@ final class TerminalViewController: UIViewController {
         longPress.minimumPressDuration = 0.5
         terminalView.addGestureRecognizer(longPress)
 
+        // Pinch to change the font size (saved back to Settings when the pinch ends).
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(terminalPinched(_:)))
+        terminalView.addGestureRecognizer(pinch)
+
         let editInteraction = UIEditMenuInteraction(delegate: self)
         terminalView.addInteraction(editInteraction)
         editMenuInteraction = editInteraction
 
         setupScrollToBottomButton()
         observeScrollPosition()
+        observeKeyboardVisibility()
 
         #if DEBUG
         setupDebugGesture()
         #endif
     }
 
+    // MARK: - IME composition
+
+    /// Draws what an input method is composing (Pinyin letters before a candidate is
+    /// picked) over the cursor, the way a text field shows marked text. The remote
+    /// shell only receives it once the IME commits.
+    private func showComposition(_ text: String) {
+        guard !text.isEmpty else {
+            compositionLabel.isHidden = true
+            return
+        }
+        compositionLabel.backgroundColor = terminalView.nativeBackgroundColor
+        compositionLabel.attributedText = NSAttributedString(string: text, attributes: [
+            .font: terminalView.font,
+            .foregroundColor: terminalView.nativeForegroundColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+        ])
+        compositionLabel.frame = compositionFrame(for: compositionLabel.intrinsicContentSize)
+        compositionLabel.isHidden = false
+        view.bringSubviewToFront(compositionLabel)
+    }
+
+    /// Where a composition of `size` goes: starting at the cursor, pulled left if it
+    /// would run off the screen. Falls back to just above the toolbar when the cursor
+    /// is scrolled out of view.
+    private func compositionFrame(for size: CGSize) -> CGRect {
+        let caret = terminalView.convert(terminalView.caretFrame, to: view)
+        let visible = terminalView.frame
+        guard caret.height > 0, visible.contains(CGPoint(x: caret.midX, y: caret.midY)) else {
+            return CGRect(x: visible.minX, y: visible.maxY - size.height, width: size.width, height: size.height)
+        }
+        let x = max(visible.minX, min(caret.minX, visible.maxX - size.width))
+        return CGRect(x: x, y: caret.minY, width: size.width, height: max(size.height, caret.height))
+    }
+
     // MARK: - Settings Application
 
+    /// UserDefaults.didChangeNotification fires for every key (snippets, host order, …),
+    /// so only touch the terminal when the font or theme really changed — resetting the
+    /// font re-lays out the grid and resizes the remote PTY.
     private func applySettings() {
         let rawSize = UserDefaults.standard.double(forKey: "terminalFontSize")
         let size = rawSize > 0 ? CGFloat(rawSize) : 13
-        terminalView.font = terminalFont(ofSize: size)
+        if size != appliedFontSize {
+            appliedFontSize = size
+            terminalView.font = terminalFont(ofSize: size)
+        }
 
         let theme = UserDefaults.standard.string(forKey: "terminalTheme") ?? "dark"
-        applyTheme(theme)
+        if theme != appliedTheme {
+            appliedTheme = theme
+            applyTheme(theme)
+        }
+    }
+
+    @objc private func terminalPinched(_ gesture: UIPinchGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            pinchStartFontSize = appliedFontSize
+        case .changed:
+            // Same 9–24 pt range as the Settings slider.
+            let size = min(24, max(9, (pinchStartFontSize * gesture.scale).rounded()))
+            guard size != appliedFontSize else { return }
+            appliedFontSize = size
+            terminalView.font = terminalFont(ofSize: size)
+        case .ended:
+            UserDefaults.standard.set(Double(appliedFontSize), forKey: "terminalFontSize")
+        default:
+            break
+        }
     }
 
     /// Returns a monospace font with an explicit CJK cascade list.
@@ -427,6 +589,7 @@ final class TerminalViewController: UIViewController {
     @objc private func terminalTapped() {
         if !keyboardProxy.isFirstResponder {
             keyboardProxy.becomeFirstResponder()
+            updateKeyboardToggle()
         }
     }
 
@@ -560,7 +723,43 @@ final class TerminalViewController: UIViewController {
     }
 
     @objc private func reconnectTapped() {
-        onReconnect?()
+        guard !isReconnecting, let onReconnect else { return }
+        isReconnecting = true
+        showConnectionStatus("Reconnecting…")
+        let terminal = terminalView.getTerminal()
+        let cols = terminal.cols, rows = terminal.rows
+        Task { @MainActor [weak self] in
+            do {
+                let (channel, connection) = try await onReconnect(cols, rows)
+                guard let self else { return }
+                self.isReconnecting = false
+                self.sshConnection = connection
+                self.resumeSession(channel)
+            } catch {
+                guard let self else { return }
+                self.isReconnecting = false
+                self.showDisconnectedPrompt("Reconnect failed\n\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Attaches a freshly opened shell to the existing terminal after a reconnect.
+    private func resumeSession(_ channel: SSHTerminalChannel) {
+        // The old session may have died inside vim/tmux/less: leave the alternate screen
+        // and switch off mouse reporting, bracketed paste and application cursor/keypad
+        // modes so the new shell starts from a sane terminal state.
+        flushFeed()
+        // Leaving the alternate screen also restores the saved cursor, which would jump
+        // to the top of the screen and overwrite the scrollback — only do it when needed.
+        let leaveAlternate = terminalView.getTerminal().isCurrentBufferAlternate ? "\u{1B}[?1049l" : ""
+        // The scroll region is reset too (ESC[r homes the cursor, hence the save/restore).
+        let reset = leaveAlternate + "\u{1B}7\u{1B}[r\u{1B}8"
+            + "\u{1B}[?1000l\u{1B}[?1002l\u{1B}[?1003l\u{1B}[?1006l"
+            + "\u{1B}[?2004l\u{1B}[?1l\u{1B}>\u{1B}[?25h\u{1B}[0m"
+            + "\r\n\u{1B}[2m— reconnected —\u{1B}[0m\r\n"
+        terminalView.feedBytes(Array(reset.utf8)[...])
+        startSession(channel)
+        keyboardProxy.becomeFirstResponder()
     }
 
     @objc private func closeSessionTapped() {
@@ -574,12 +773,17 @@ final class TerminalViewController: UIViewController {
         userInitiatedDisconnect = false
         statusButtonStack?.isHidden = true
         self.sshTerminalChannel = channel
+        sessionActive = true
+        // A new channel knows nothing about the size we told the previous one.
+        lastReportedSize = (0, 0)
 
-        channel.onData = { [weak self] data in
+        // Callbacks check they still belong to the current channel, so a late event
+        // from a session that was replaced by a reconnect is ignored.
+        channel.onData = { [weak self, weak channel] data in
             // SSHTerminalChannelHandler already dispatches to main.
             // Accumulate bytes and schedule a single flush rather than feeding
             // SwiftTerm once per packet (see flushFeed for rationale).
-            guard let self else { return }
+            guard let self, let channel, self.sshTerminalChannel === channel else { return }
             self.pendingFeed.append(contentsOf: data)
             if !self.feedPending {
                 self.feedPending = true
@@ -587,18 +791,20 @@ final class TerminalViewController: UIViewController {
             }
         }
 
-        channel.onClose = { [weak self] in
-            self?.handleConnectionClosed()
+        channel.onClose = { [weak self, weak channel] exitStatus in
+            guard let self, let channel, self.sshTerminalChannel === channel else { return }
+            self.handleConnectionClosed(exitStatus: exitStatus)
         }
 
         // Once the shell is fully ready, send the exact SwiftTerm-computed dimensions.
         // This corrects any mismatch between the estimated size used for the PTY open
         // and the actual view layout, which would otherwise cause readline's cursor
         // arithmetic to land on the wrong rows (garbled backspace/redraw).
-        channel.onReady = { [weak self] in
-            self?.notifyTerminalSize()
-            self?.sendInitialDirectory()
-            self?.sendLoginCommands()
+        channel.onReady = { [weak self, weak channel] in
+            guard let self, let channel, self.sshTerminalChannel === channel else { return }
+            self.notifyTerminalSize()
+            self.sendInitialDirectory()
+            self.sendLoginCommands()
         }
 
         // Force layout so terminalView.bounds is accurate before forwarding size to SSH.
@@ -607,8 +813,17 @@ final class TerminalViewController: UIViewController {
 
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         showConnectionStatus("Connected")
+        let generation = statusGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            self?.hideStatusOverlay()
+            guard let self, self.statusGeneration == generation else { return }
+            self.hideStatusOverlay()
+        }
+        updateIdleTimer()
+
+        // The channel can die between openShell returning and the callbacks above being
+        // installed, in which case its close notification went nowhere.
+        if !channel.isActive {
+            handleConnectionClosed(exitStatus: nil)
         }
     }
 
@@ -622,16 +837,28 @@ final class TerminalViewController: UIViewController {
         terminalView.feedBytes(bytes[...])
     }
 
-    private func handleConnectionClosed() {
-        if userInitiatedDisconnect {
+    /// `exitStatus` is the remote shell's exit code, or nil when the link dropped
+    /// without the server reporting one.
+    private func handleConnectionClosed(exitStatus: Int?) {
+        guard sessionActive else { return }
+        sessionActive = false
+        updateIdleTimer()
+        flushFeed()
+        if userInitiatedDisconnect || exitStatus == 0 {
+            // Tapped Disconnect, or the shell ended normally (`exit`, Ctrl-D).
             onConnectionClosed?()
             return
         }
-        showDisconnectedPrompt()
+        if let exitStatus {
+            showDisconnectedPrompt("Session ended (exit code \(exitStatus))")
+        } else {
+            showDisconnectedPrompt("Connection lost")
+        }
     }
 
-    private func showDisconnectedPrompt() {
-        statusLabel.text = "Connection lost"
+    private func showDisconnectedPrompt(_ message: String) {
+        statusGeneration += 1
+        statusLabel.text = message
         statusButtonStack.isHidden = false
         statusOverlay.alpha = 1
         statusOverlay.isHidden = false
@@ -664,6 +891,7 @@ final class TerminalViewController: UIViewController {
     // MARK: - Status Overlay Helpers
 
     func showConnectionStatus(_ message: String) {
+        statusGeneration += 1
         statusLabel.text = message
         statusButtonStack?.isHidden = true
         statusOverlay.isHidden = false
@@ -700,7 +928,9 @@ final class TerminalViewController: UIViewController {
     // MARK: - File Upload
 
     @objc private func uploadTapped() {
-        let sheet = UIAlertController(title: "Upload File", message: "Choose a file to upload to \(uploadPath)/", preferredStyle: .actionSheet)
+        let directory = SFTPClient.normalizedRemoteDirectory(uploadPath)
+        let destination = directory.isEmpty ? "the home folder" : directory + "/"
+        let sheet = UIAlertController(title: "Upload File", message: "Choose a file to upload to \(destination)", preferredStyle: .actionSheet)
 
         sheet.addAction(UIAlertAction(title: "Photos & Videos", style: .default) { [weak self] _ in
             self?.showPhotoPicker()
@@ -746,14 +976,14 @@ final class TerminalViewController: UIViewController {
             do {
                 let sftp = try await conn.openSFTP()
 
-                // Ensure upload directory exists
-                try await sftp.mkdir(uploadPath)
+                // Ensure upload directory exists (SFTP paths are relative to the home
+                // folder and "~" isn't expanded, hence the normalization).
+                let directory = SFTPClient.normalizedRemoteDirectory(uploadPath)
+                try await sftp.makeDirectories(directory)
 
                 for (i, url) in urls.enumerated() {
                     let fileName = url.lastPathComponent
-                    let remotePath = uploadPath.hasSuffix("/")
-                        ? "\(uploadPath)\(fileName)"
-                        : "\(uploadPath)/\(fileName)"
+                    let remotePath = SFTPClient.remotePath(directory: directory, filename: fileName)
 
                     await MainActor.run {
                         uploadStatusLabel?.text = "\(i + 1)/\(urls.count): \(fileName)"
@@ -796,9 +1026,14 @@ final class TerminalViewController: UIViewController {
                 }
             }
 
-            // Clean up temporary files from document picker (asCopy: true)
+            // Clean up temporary files from document picker (asCopy: true) and the
+            // per-item folders created for photo picker copies.
             for url in urls {
                 try? FileManager.default.removeItem(at: url)
+                let folder = url.deletingLastPathComponent()
+                if folder.lastPathComponent.hasPrefix(Self.photoTempPrefix) {
+                    try? FileManager.default.removeItem(at: folder)
+                }
             }
         }
     }
@@ -871,10 +1106,61 @@ final class TerminalViewController: UIViewController {
     // MARK: - Input Helpers
 
     private func sendString(_ string: String) {
-        guard let data = string.data(using: .utf8) else { return }
-        Task {
-            try? await sshTerminalChannel?.send(data)
+        sshTerminalChannel?.send(Data(string.utf8))
+    }
+
+    // MARK: - Paste / Copy
+
+    /// Sends pasted text the way a terminal emulator should. Line breaks become CR, and
+    /// when the remote program enabled bracketed paste (bash/zsh/fish prompts, vim) the
+    /// text is wrapped in the paste markers so nothing runs until the user presses Return.
+    /// Without bracketed paste every line break would execute immediately, so a
+    /// multi-line paste asks first.
+    private func pasteText(_ raw: String) {
+        let text = raw
+            .replacingOccurrences(of: "\r\n", with: "\r")
+            .replacingOccurrences(of: "\n", with: "\r")
+        guard !text.isEmpty else { return }
+
+        if terminalView.getTerminal().bracketedPasteMode {
+            // Drop any embedded end marker so pasted text can't break out of the bracket.
+            let body = text.replacingOccurrences(of: "\u{1B}[201~", with: "")
+            sendString("\u{1B}[200~" + body + "\u{1B}[201~")
+            return
         }
+
+        // A single line: paste it without the trailing line break, leaving Return to the user.
+        let line = text.hasSuffix("\r") ? String(text.dropLast()) : text
+        guard line.contains("\r") else {
+            sendString(line)
+            return
+        }
+
+        let count = line.components(separatedBy: "\r").count
+        let alert = UIAlertController(
+            title: "Paste \(count) lines?",
+            message: "Each line will run as soon as it is pasted.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            self?.keyboardProxy.becomeFirstResponder()
+        })
+        alert.addAction(UIAlertAction(title: "Paste", style: .default) { [weak self] _ in
+            self?.sendString(text)
+            self?.keyboardProxy.becomeFirstResponder()
+        })
+        present(alert, animated: true)
+    }
+
+    /// Everything in the current buffer, scrollback included, without the blank
+    /// lines below the last line of output.
+    private func bufferText() -> String {
+        let data = terminalView.getTerminal().getBufferAsData()
+        var lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -883,9 +1169,7 @@ final class TerminalViewController: UIViewController {
 extension TerminalViewController: TerminalViewDelegate {
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        Task {
-            try? await sshTerminalChannel?.send(Data(data))
-        }
+        sshTerminalChannel?.send(Data(data))
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
@@ -897,7 +1181,7 @@ extension TerminalViewController: TerminalViewDelegate {
         sshTerminalChannel?.resize(cols: newCols, rows: newRows)
         // Note: do NOT call changeHistorySize here — it triggers terminal.refresh()
         // re-entrantly while SwiftTerm is mid-setup, corrupting the display buffer.
-        // The 2000-line capacity set at init survives all normal resizes because
+        // The 5000-line capacity set at init survives all normal resizes because
         // Buffer.resize() preserves buffer.scrollback.
     }
 
@@ -919,7 +1203,8 @@ extension TerminalViewController: TerminalViewDelegate {
     }
 
     func bell(source: TerminalView) {
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        // A light tap: shells ring the bell on every failed tab-completion.
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     func clipboardCopy(source: TerminalView, content: Data) {
@@ -942,14 +1227,17 @@ extension TerminalViewController: UIEditMenuInteractionDelegate {
         menuFor configuration: UIEditMenuConfiguration,
         suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
-        var actions: [UIAction] = []
+        var actions: [UIMenuElement] = []
 
-        // Paste: send clipboard text to SSH
-        if let text = UIPasteboard.general.string, !text.isEmpty {
-            actions.append(UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
-                self?.sendString(text)
-                self?.keyboardProxy.becomeFirstResponder()
-            })
+        // Paste: the system paste command, handled by SSHTerminalView.paste(_:). The
+        // clipboard itself isn't read here — that would trigger the "Allow Paste" prompt
+        // every time the menu opens.
+        if UIPasteboard.general.hasStrings {
+            actions.append(UICommand(
+                title: "Paste",
+                image: UIImage(systemName: "doc.on.clipboard"),
+                action: #selector(UIResponderStandardEditActions.paste(_:))
+            ))
         }
 
         // Copy: copy whatever SwiftTerm has selected (e.g. from a prior drag-select)
@@ -959,7 +1247,14 @@ extension TerminalViewController: UIEditMenuInteractionDelegate {
             })
         }
 
-        return actions.isEmpty ? nil : UIMenu(children: actions)
+        // Copy All: the whole session output including scrollback
+        actions.append(UIAction(title: "Copy All", image: UIImage(systemName: "doc.on.doc.fill")) { [weak self] _ in
+            guard let text = self?.bufferText(), !text.isEmpty else { return }
+            UIPasteboard.general.string = text
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        })
+
+        return UIMenu(children: actions)
     }
 }
 
@@ -1088,6 +1383,9 @@ extension TerminalViewController {
 
 extension TerminalViewController: PHPickerViewControllerDelegate {
 
+    /// Name prefix of the per-item temp folders holding photo picker copies.
+    fileprivate static let photoTempPrefix = "mobilessh-upload-"
+
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         dismiss(animated: true)
         guard !results.isEmpty else { return }
@@ -1120,11 +1418,19 @@ extension TerminalViewController: PHPickerViewControllerDelegate {
                             cont.resume(returning: nil)
                             return
                         }
-                        // Copy to a temporary location (the provided URL is deleted after this callback)
-                        let tmp = FileManager.default.temporaryDirectory
-                            .appendingPathComponent(UUID().uuidString)
-                            .appendingPathExtension(url.pathExtension)
+                        // Copy to a temporary location (the provided URL is deleted after this
+                        // callback). Each copy gets its own folder so it can keep the photo's
+                        // real name (IMG_1234.HEIC) — that name is what lands on the server.
+                        let folder = FileManager.default.temporaryDirectory
+                            .appendingPathComponent(Self.photoTempPrefix + UUID().uuidString)
+                        let base = provider.suggestedName.flatMap { $0.isEmpty ? nil : $0 }
+                            ?? url.deletingPathExtension().lastPathComponent
+                        var tmp = folder.appendingPathComponent(base.replacingOccurrences(of: "/", with: "_"))
+                        if !url.pathExtension.isEmpty, tmp.pathExtension.lowercased() != url.pathExtension.lowercased() {
+                            tmp = tmp.appendingPathExtension(url.pathExtension)
+                        }
                         do {
+                            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                             try FileManager.default.copyItem(at: url, to: tmp)
                             cont.resume(returning: tmp)
                         } catch {

@@ -9,7 +9,7 @@ struct TerminalContainerView: UIViewControllerRepresentable {
     let defaultDirectory: String?
     let loginCommands: String?
     var onConnectionClosed: (() -> Void)?
-    var onReconnect: (() -> Void)?
+    var onReconnect: ((_ cols: Int, _ rows: Int) async throws -> (SSHTerminalChannel, SSHConnection))?
 
     func makeUIViewController(context: Context) -> TerminalViewController {
         TerminalViewController()
@@ -55,7 +55,7 @@ struct TerminalPresentationView: View {
     let host: SSHHost
     let sshTerminalChannel: SSHTerminalChannel
     let sshConnection: SSHConnection
-    var onReconnect: (() -> Void)? = nil
+    var onReconnect: ((_ cols: Int, _ rows: Int) async throws -> (SSHTerminalChannel, SSHConnection))? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

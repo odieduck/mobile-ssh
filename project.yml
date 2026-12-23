@@ -60,8 +60,8 @@ targets:
         SWIFT_VERSION: "5.9"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "5DP8Q774P4"
-        MARKETING_VERSION: "1.1.2"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "11"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
 
 schemes:

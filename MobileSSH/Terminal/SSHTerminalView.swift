@@ -27,6 +27,19 @@ final class SSHTerminalView: TerminalView {
 
     override var canBecomeFirstResponder: Bool { false }
 
+    // MARK: - Paste
+    //
+    // The long-press menu's Paste is the system paste command, which lands here.
+    // Reading the pasteboard only inside this action (not when the menu opens) keeps
+    // iOS from showing its "Allow Paste" prompt for text copied in another app.
+
+    var onPaste: ((String) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+        onPaste?(text)
+    }
+
     // MARK: - Buffer switch fix
 
     override func bufferActivated(source: Terminal) {
@@ -61,11 +74,17 @@ final class SSHTerminalView: TerminalView {
 /// `hasText == false` and may stop delivering `deleteBackward()` calls — making
 /// repeated backspace presses silently fail.
 ///
-/// By making this lightweight UIKeyInput view the keyboard owner we bypass that
-/// machinery entirely. Every keystroke (including backspace) is forwarded directly
-/// to the SSH channel with no local buffering. The TerminalView is kept purely as
-/// a display surface.
-final class TerminalKeyboardProxy: UIView, UIKeyInput {
+/// By making this lightweight view the keyboard owner we bypass that machinery
+/// entirely. Every keystroke (including backspace) is forwarded directly to the SSH
+/// channel with no local buffering. The TerminalView is kept purely as a display
+/// surface.
+///
+/// The proxy is a full UITextInput, not just a UIKeyInput, because input methods
+/// that compose (Chinese Pinyin, Japanese, …) need somewhere to keep their marked
+/// text. Given a bare UIKeyInput view, iOS 26 drops their letter keys silently:
+/// nothing is inserted and no candidate bar appears. The only text the proxy ever
+/// holds is that in-progress composition; it is sent once the IME commits it.
+final class TerminalKeyboardProxy: UIView, UITextInput {
 
     // MARK: - Callbacks
 
@@ -75,9 +94,28 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     /// Called on every backspace press.
     var onBackspace: (() -> Void)?
 
+    /// Called with a fully encoded sequence from a hardware-keyboard chord (Ctrl+C, …).
+    /// Unlike `onText`, the receiver must send it as-is.
+    var onRawInput: ((String) -> Void)?
+
+    /// Called with the clipboard text for Cmd+V / the system Paste action.
+    var onPaste: ((String) -> Void)?
+
     /// Returns true when the terminal is in Application Cursor Keys mode (DECCKM).
     /// Used by pressesBegan to send SS3 vs CSI arrow sequences.
     var applicationCursorKeys: (() -> Bool)?
+
+    /// Called whenever the IME's in-progress composition changes ("" when it ends),
+    /// so the owner can show it at the cursor.
+    var onMarkedTextChange: ((String) -> Void)?
+
+    /// Returns true while composing makes no sense (a sticky Ctrl/Alt is armed), so
+    /// letters from an IME keyboard are sent as typed instead of being held.
+    var sendsCompositionImmediately: (() -> Bool)?
+
+    /// Where the composition is drawn, in this view's coordinates. Lets the system
+    /// place IME UI that follows the insertion point.
+    var compositionRect: (() -> CGRect)?
 
     // MARK: - UIKeyInput
 
@@ -85,6 +123,8 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
+        // A committed candidate replaces whatever was being composed.
+        setComposition("")
         if text == "\n" {
             // iOS sends "\n" for Return; SSH expects CR (0x0D).
             onText?("\r")
@@ -94,8 +134,178 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     }
 
     func deleteBackward() {
-        onBackspace?()
+        if markedText.isEmpty {
+            onBackspace?()
+        } else {
+            // Normally the IME shortens its own composition through setMarkedText.
+            setComposition(String(markedText.dropLast()))
+        }
     }
+
+    // MARK: - Composition (IME marked text)
+
+    /// What the input method is still composing, e.g. Pinyin letters before a
+    /// candidate is picked. This is the proxy's whole "document".
+    private(set) var markedText = ""
+    private var selection = NSRange(location: 0, length: 0)
+
+    private var documentLength: Int { (markedText as NSString).length }
+
+    private func setComposition(_ text: String, selection newSelection: NSRange? = nil) {
+        let changed = text != markedText
+        markedText = text
+        let length = documentLength
+        if let newSelection, newSelection.location != NSNotFound {
+            let start = min(max(newSelection.location, 0), length)
+            selection = NSRange(location: start, length: min(max(newSelection.length, 0), length - start))
+        } else {
+            selection = NSRange(location: length, length: 0)
+        }
+        if changed { onMarkedTextChange?(text) }
+    }
+
+    /// Throws away an in-progress composition (the session ended, a control key was
+    /// sent, …) and tells the input method so its candidate bar closes too.
+    func discardComposition() {
+        guard !markedText.isEmpty else { return }
+        inputDelegate?.textWillChange(self)
+        setComposition("")
+        inputDelegate?.textDidChange(self)
+    }
+
+    /// Sends an in-progress composition as typed, e.g. the Pinyin letters "ls" when a
+    /// toolbar key (Tab, Ctrl, …) is pressed before a candidate was picked.
+    func commitComposition() {
+        guard !markedText.isEmpty else { return }
+        inputDelegate?.textWillChange(self)
+        unmarkText()
+        inputDelegate?.textDidChange(self)
+    }
+
+    func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        setComposition(markedText ?? "", selection: selectedRange)
+        // Ctrl/Alt + letter is a chord, not the start of a word: send it right away
+        // (once the IME has finished this call).
+        if !self.markedText.isEmpty, sendsCompositionImmediately?() == true {
+            DispatchQueue.main.async { [weak self] in self?.commitComposition() }
+        }
+    }
+
+    func unmarkText() {
+        // The composition was accepted as typed (keyboard switched or dismissed).
+        // Pinyin shows syllable breaks as U+2006 ("ni hao"); those were never typed.
+        guard !markedText.isEmpty else { return }
+        let text = markedText.replacingOccurrences(of: "\u{2006}", with: "")
+        setComposition("")
+        if !text.isEmpty { onText?(text) }
+    }
+
+    var markedTextRange: UITextRange? {
+        markedText.isEmpty ? nil : TextRange(NSRange(location: 0, length: documentLength))
+    }
+
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+
+    var selectedTextRange: UITextRange? {
+        get { TextRange(selection) }
+        set {
+            guard let range = (newValue as? TextRange)?.range,
+                  range.location + range.length <= documentLength else { return }
+            selection = range
+        }
+    }
+
+    // MARK: - UITextInput document
+    //
+    // The document is only ever the composition, so these stay trivial. Positions
+    // are UTF-16 offsets into `markedText`.
+
+    private final class TextPosition: UITextPosition {
+        let offset: Int
+        init(_ offset: Int) { self.offset = offset }
+    }
+
+    private final class TextRange: UITextRange {
+        let range: NSRange
+        init(_ range: NSRange) { self.range = range }
+        override var start: UITextPosition { TextPosition(range.location) }
+        override var end: UITextPosition { TextPosition(range.location + range.length) }
+        override var isEmpty: Bool { range.length == 0 }
+    }
+
+    weak var inputDelegate: UITextInputDelegate?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+
+    var beginningOfDocument: UITextPosition { TextPosition(0) }
+    var endOfDocument: UITextPosition { TextPosition(documentLength) }
+
+    func text(in range: UITextRange) -> String? {
+        guard let range = (range as? TextRange)?.range else { return nil }
+        let clamped = NSIntersectionRange(range, NSRange(location: 0, length: documentLength))
+        return (markedText as NSString).substring(with: clamped)
+    }
+
+    func replace(_ range: UITextRange, withText text: String) {
+        guard let range = (range as? TextRange)?.range, !markedText.isEmpty,
+              range.location + range.length <= documentLength else {
+            // Nothing local to replace: it is plain input.
+            insertText(text)
+            return
+        }
+        let replaced = (markedText as NSString).replacingCharacters(in: range, with: text)
+        setComposition(replaced, selection: NSRange(location: range.location + (text as NSString).length, length: 0))
+    }
+
+    func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
+        guard let from = fromPosition as? TextPosition, let to = toPosition as? TextPosition else { return nil }
+        let start = min(from.offset, to.offset)
+        return TextRange(NSRange(location: start, length: max(from.offset, to.offset) - start))
+    }
+
+    func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+        guard let position = position as? TextPosition else { return nil }
+        let target = position.offset + offset
+        guard target >= 0, target <= documentLength else { return nil }
+        return TextPosition(target)
+    }
+
+    func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
+        let backward = direction == .left || direction == .up
+        return self.position(from: position, offset: backward ? -offset : offset)
+    }
+
+    func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        guard let a = position as? TextPosition, let b = other as? TextPosition else { return .orderedSame }
+        return a.offset < b.offset ? .orderedAscending : (a.offset > b.offset ? .orderedDescending : .orderedSame)
+    }
+
+    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        guard let from = from as? TextPosition, let to = toPosition as? TextPosition else { return 0 }
+        return to.offset - from.offset
+    }
+
+    func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        direction == .left || direction == .up ? range.start : range.end
+    }
+
+    func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
+        direction == .left || direction == .up
+            ? textRange(from: beginningOfDocument, to: position)
+            : textRange(from: position, to: endOfDocument)
+    }
+
+    func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection {
+        .leftToRight
+    }
+
+    func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+
+    func firstRect(for range: UITextRange) -> CGRect { compositionRect?() ?? .zero }
+    func caretRect(for position: UITextPosition) -> CGRect { compositionRect?() ?? .zero }
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+    func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
+    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
+    func characterRange(at point: CGPoint) -> UITextRange? { nil }
 
     // MARK: - Physical keyboard (pressesBegan)
     //
@@ -108,6 +318,8 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
         for press in presses {
             if let key = press.key, let seq = escapeSequence(for: key) {
                 onText?(seq)
+            } else if let key = press.key, let seq = controlSequence(for: key) {
+                onRawInput?(seq)
             } else {
                 unhandled.insert(press)
             }
@@ -123,6 +335,35 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         super.pressesCancelled(presses, with: event)
+    }
+
+    // MARK: - Control chords
+
+    /// Maps Ctrl+<key> on a hardware keyboard to its C0 control byte (Ctrl+C → 0x03).
+    ///
+    /// iOS never delivers these through insertText, so without this Ctrl+C, Ctrl+D,
+    /// Ctrl+Z, Ctrl+R … do nothing on a Bluetooth/Smart Keyboard. Cmd chords are left
+    /// alone so system shortcuts (Cmd+V paste) keep working.
+    private func controlSequence(for key: UIKey) -> String? {
+        let mods = key.modifierFlags
+        guard mods.contains(.control), !mods.contains(.command) else { return nil }
+        guard let scalar = key.charactersIgnoringModifiers.unicodeScalars.first,
+              key.charactersIgnoringModifiers.unicodeScalars.count == 1 else { return nil }
+
+        let byte: UInt8
+        switch scalar.value {
+        case 0x61...0x7A:            byte = UInt8(scalar.value - 0x60)   // a–z
+        case 0x40...0x5F:            byte = UInt8(scalar.value - 0x40)   // @ A–Z [ \ ] ^ _
+        case 0x20, 0x32:             byte = 0x00                          // Space, 2
+        case 0x36:                   byte = 0x1E                          // 6 (Ctrl+^ unshifted)
+        case 0x2D:                   byte = 0x1F                          // - (Ctrl+_ unshifted)
+        case 0x2F:                   byte = 0x1F                          // /
+        case 0x3F:                   byte = 0x7F                          // ?
+        default:                     return nil
+        }
+        let sequence = String(UnicodeScalar(byte))
+        // Ctrl+Alt+<key> is Meta + control byte.
+        return mods.contains(.alternate) ? "\u{1B}" + sequence : sequence
     }
 
     // MARK: - Escape sequence table
@@ -204,7 +445,13 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     /// the long-press paste menu in TerminalViewController.
     override func paste(_ sender: Any?) {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
-        onText?(text)
+        // Not onText: a paste must not pick up the toolbar's sticky Ctrl/Alt, and
+        // needs newline/bracketed-paste handling.
+        if let onPaste {
+            onPaste(text)
+        } else {
+            onText?(text)
+        }
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -228,15 +475,17 @@ final class TerminalKeyboardProxy: UIView, UIKeyInput {
     func setInputView(_ view: UIView?) { _inputView = view }
 
     // MARK: - UITextInputTraits (keeps keyboard settings consistent with TerminalView)
+    //
+    // Stored and settable on purpose: UIKit only honours these for a UITextInput when
+    // they satisfy the protocol's get/set requirements. Read-only versions are ignored,
+    // which brings back auto-capitalisation and the predictive bar.
 
-    var keyboardType: UIKeyboardType {
-        get { .default }
-        set {}
-    }
-
-    var autocorrectionType: UITextAutocorrectionType { .no }
-    var autocapitalizationType: UITextAutocapitalizationType { .none }
-    var spellCheckingType: UITextSpellCheckingType { .no }
-    var smartQuotesType: UITextSmartQuotesType { .no }
-    var smartDashesType: UITextSmartDashesType { .no }
+    var keyboardType: UIKeyboardType = .default
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var spellCheckingType: UITextSpellCheckingType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
+    var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
+    var inlinePredictionType: UITextInlinePredictionType = .no
 }

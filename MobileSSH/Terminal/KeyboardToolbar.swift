@@ -328,7 +328,14 @@ final class KeyboardToolbar: UIInputView {
         addKey("←", seq: "\u{1B}[D", accessibilityLabel: "Left Arrow", to: stack)
         addKey("→", seq: "\u{1B}[C", accessibilityLabel: "Right Arrow", to: stack)
 
-        // ── Group 3: Common symbols ──────────────────────────────────────
+        // ── Group 3: Navigation keys ─────────────────────────────────────
+        addDivider(to: stack)
+        addKey("Home", seq: "\u{1B}[H",  accessibilityLabel: "Home", to: stack)
+        addKey("End",  seq: "\u{1B}[F",  accessibilityLabel: "End", to: stack)
+        addKey("PgUp", seq: "\u{1B}[5~", accessibilityLabel: "Page Up", to: stack)
+        addKey("PgDn", seq: "\u{1B}[6~", accessibilityLabel: "Page Down", to: stack)
+
+        // ── Group 4: Common symbols ──────────────────────────────────────
         addDivider(to: stack)
         for (lbl, seq, a11y) in [("|","|","Pipe"), ("~","~","Tilde"), ("`","`","Backtick"),
                                  ("-","-","Minus"), ("_","_","Underscore"), ("/","/","Slash"),
@@ -337,7 +344,7 @@ final class KeyboardToolbar: UIInputView {
             addKey(lbl, seq: seq, accessibilityLabel: a11y, to: stack)
         }
 
-        // ── Group 4: Function keys ───────────────────────────────────────
+        // ── Group 5: Function keys ───────────────────────────────────────
         addDivider(to: stack)
         addKey("F1", seq: "\u{1B}OP",   to: stack)
         addKey("F2", seq: "\u{1B}OQ",   to: stack)
@@ -463,7 +470,12 @@ final class KeyboardToolbar: UIInputView {
         // Apply modifier and build output sequence
         var out = seq
         if ctrlActive {
-            out = ctrlSeq(seq)
+            // Ctrl+arrow uses the xterm modifier form (word movement in most shells).
+            if seq.count == 3, seq.hasPrefix("\u{1B}["), let letter = seq.last, "ABCD".contains(letter) {
+                out = "\u{1B}[1;5\(letter)"
+            } else {
+                out = ctrlSeq(seq)
+            }
             ctrlActive = false
             refreshCtrl()
         } else if altActive {
@@ -472,13 +484,15 @@ final class KeyboardToolbar: UIInputView {
             refreshAlt()
         }
 
-        // DECCKM: remap arrow CSI → SS3 in application cursor mode
+        // DECCKM: remap arrow/Home/End CSI → SS3 in application cursor mode
         if applicationCursorKeys?() == true {
             switch out {
             case "\u{1B}[A": out = "\u{1B}OA"
             case "\u{1B}[B": out = "\u{1B}OB"
             case "\u{1B}[C": out = "\u{1B}OC"
             case "\u{1B}[D": out = "\u{1B}OD"
+            case "\u{1B}[H": out = "\u{1B}OH"
+            case "\u{1B}[F": out = "\u{1B}OF"
             default: break
             }
         }
@@ -496,7 +510,10 @@ final class KeyboardToolbar: UIInputView {
         case "[":  return "\u{1B}"
         case "]":  return "\u{1D}"
         case "\\": return "\u{1C}"
-        case "/":  return "\u{1F}"
+        case "/", "_": return "\u{1F}"
+        case "^":  return "\u{1E}"
+        case " ", "@": return "\u{00}"
+        case "?":  return "\u{7F}"
         default:   return seq
         }
     }

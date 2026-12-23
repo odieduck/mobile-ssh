@@ -25,7 +25,11 @@ final class SSHTerminalChannelHandler: ChannelDuplexHandler {
     private var pendingResize: (cols: Int, rows: Int)?
 
     var onData:  ((Data) -> Void)?
-    var onClose: (() -> Void)?
+    /// Fired once (on the main thread) when the session ends. The argument is the remote
+    /// shell's exit status, or nil if the link dropped before the server reported one.
+    var onClose: ((Int?) -> Void)?
+    private var exitStatus: Int?
+    private var didNotifyClose = false
     /// Fired (on the main thread) once the shell is fully ready for I/O.
     var onReady: (() -> Void)?
 
@@ -94,6 +98,8 @@ final class SSHTerminalChannelHandler: ChannelDuplexHandler {
             }
         case is ChannelFailureEvent:
             context.close(promise: nil)
+        case let status as SSHChannelRequestEvent.ExitStatus:
+            exitStatus = status.exitStatus
         default:
             context.fireUserInboundEventTriggered(event)
         }
@@ -110,14 +116,20 @@ final class SSHTerminalChannelHandler: ChannelDuplexHandler {
 
     func channelInactive(context: ChannelHandlerContext) {
         channelContext = nil
-        let captured = onClose
-        DispatchQueue.main.async { captured?() }
+        notifyClosed()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
-        let captured = onClose
-        DispatchQueue.main.async { captured?() }
+        notifyClosed()
         context.close(promise: nil)
+    }
+
+    private func notifyClosed() {
+        guard !didNotifyClose else { return }
+        didNotifyClose = true
+        let captured = onClose
+        let status = exitStatus
+        DispatchQueue.main.async { captured?(status) }
     }
 
     // OutboundIn (ByteBuffer) → OutboundOut (SSHChannelData)
@@ -162,7 +174,7 @@ final class SSHTerminalChannel {
         get { handler.onData }
         set { handler.onData = newValue }
     }
-    var onClose: (() -> Void)? {
+    var onClose: ((Int?) -> Void)? {
         get { handler.onClose }
         set { handler.onClose = newValue }
     }
@@ -176,11 +188,13 @@ final class SSHTerminalChannel {
         self.handler = handler
     }
 
-    // Send raw bytes to the remote shell (call from any thread)
-    func send(_ data: Data) async throws {
+    // Send raw bytes to the remote shell. Writes are queued on the event loop in call
+    // order, so callers on one thread (the main thread, for keystrokes) can't be reordered.
+    func send(_ data: Data) {
+        guard !data.isEmpty else { return }
         var buf = channel.allocator.buffer(capacity: data.count)
         buf.writeBytes(data)
-        try await channel.writeAndFlush(buf)
+        channel.writeAndFlush(buf, promise: nil)
     }
 
     // Notify the server of a terminal resize.
